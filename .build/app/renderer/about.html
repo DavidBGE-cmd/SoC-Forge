@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; connect-src 'none'" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>About SoC-Forge</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="about-page about-log">
+    <header class="about-titlebar">
+      <div class="brand-name tmt-cyan">SoC-Forge</div>
+      <button class="window-button about-close" type="button" data-about="close" title="Close" aria-label="Close About window">
+        <span class="icon" data-icon="close"></span>
+      </button>
+    </header>
+
+    <div class="about-body about-log">
+      <img class="about-page-banner" src="../assets/SoC-Forge.png" alt="SoC-Forge — toolkit for MTK, Unisoc and Qualcomm" />
+      <section class="about-hero">
+        <h1>ABOUT</h1>
+        <p>MTK · Unisoc · Qualcomm · <span class="mono" id="aboutVersionLabel">v3.0.1.0</span></p>
+      </section>
+
+      <dl class="about-meta">
+        <dt class="tmt-cyan">✦ Summary</dt>
+        <dd class="about-log-text">SoC-Forge is a local device-servicing toolkit built around a
+          bundled command backend. Flashtool reads, partition backups and image writes execute through the
+          backend download agent; bootloader, slot and wipe actions go through ADB and fastboot. Nothing is
+          granted silently — every command is validated against an internal allow-list before it runs, and the
+          log panel shows exactly what was sent.</dd>
+      </dl>
+
+      <dl class="about-meta">
+        <dt class="tmt-cyan">⚙ Key Capabilities</dt>
+        <dd class="about-log-text mono" id="aboutCapabilities">loading…</dd>
+      </dl>
+
+      <dl class="about-meta">
+        <dt class="tmt-cyan">📋 Terms</dt>
+        <dd class="about-log-text">This is a device-servicing tool. Format, erase, NV restore, factory reset and
+          bootloader operations are destructive and cannot be undone — use images that match the exact model and
+          keep a backup of every partition before working on a device. The tool never contacts a remote service,
+          stores no credentials and sends no telemetry. Unlocking or relocking a bootloader requires the on-device
+          confirmation; the tool only submits the request.</dd>
+      </dl>
+
+      <dl class="about-meta about-dev">
+        <dt class="tmt-cyan">✦ Developer</dt>
+        <dd class="about-log-text">SoC-Forge brings device-servicing workflows for MTK, Unisoc and Qualcomm into
+          one local application. Feedback and bug reports help improve the project.</dd>
+      </dl>
+    </div>
+
+    <footer class="about-footerbar">
+      <span class="about-footcell mono">Build <span id="aboutVersion">v3.0.1.0</span></span>
+      <span class="about-footcell">SoC-Forge · Device toolkit</span>
+      <a class="about-footcell about-footlink" href="https://github.com/gopinqth12/Shelby-portable-Tool-AdvancedMTK-Flashing-Recovery-Utility" data-about="github" title="Open the project page in your browser">GitHub project</a>
+      <button class="about-footcell about-help" type="button" data-about="help">Help</button>
+    </footer>
+  </div>
+
+  <script src="icons.js"></script>
+  <script type="module" src="js/about.js"></script>
+</body>
+</html>

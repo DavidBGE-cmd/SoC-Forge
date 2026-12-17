@@ -1,0 +1,206 @@
+[
+  {
+    "file": "shared/antumbra.js",
+    "desc": "Backend command whitelist and argument builder",
+    "lines": 214,
+    "wrapper": true
+  },
+  {
+    "file": "shared/connection.js",
+    "desc": "Connection state names used by both processes",
+    "lines": 100,
+    "wrapper": true
+  },
+  {
+    "file": "shared/gpt.js",
+    "desc": "GPT table reader / writer helpers",
+    "lines": 504,
+    "wrapper": true
+  },
+  {
+    "file": "shared/validation.js",
+    "desc": "Path, image and scatter validation",
+    "lines": 231,
+    "wrapper": true
+  },
+  {
+    "file": "main.js",
+    "desc": "App entry, single-instance lock, window creation",
+    "lines": 107,
+    "wrapper": true
+  },
+  {
+    "file": "app/windows.js",
+    "desc": "Window, menus, screenshot and self-audit",
+    "lines": 487,
+    "wrapper": true
+  },
+  {
+    "file": "app/ipc.js",
+    "desc": "Every renderer-facing IPC handler",
+    "lines": 334,
+    "wrapper": true
+  },
+  {
+    "file": "app/jobs.js",
+    "desc": "Child process runner for the backend and phone tools",
+    "lines": 178,
+    "wrapper": true
+  },
+  {
+    "file": "app/backend.js",
+    "desc": "Backend binary inspection (version, hash, signature)",
+    "lines": 88,
+    "wrapper": true
+  },
+  {
+    "file": "app/drivers.js",
+    "desc": "MediaTek USB driver installer",
+    "lines": 310,
+    "wrapper": true
+  },
+  {
+    "file": "app/probe.js",
+    "desc": "Port, ADB and fastboot enumeration",
+    "lines": 291,
+    "wrapper": true
+  },
+  {
+    "file": "app/android.js",
+    "desc": "ADB and fastboot command implementations",
+    "lines": 389,
+    "wrapper": true
+  },
+  {
+    "file": "app/scatter.js",
+    "desc": "Scatter (txt + xml) parsing into partition entries",
+    "lines": 597,
+    "wrapper": true
+  },
+  {
+    "file": "app/settings.js",
+    "desc": "Settings file load, merge and save",
+    "lines": 103,
+    "wrapper": true
+  },
+  {
+    "file": "app/logger.js",
+    "desc": "Log file writer",
+    "lines": 99,
+    "wrapper": true
+  },
+  {
+    "file": "preload.js",
+    "desc": "The window.api bridge exposed to the interface",
+    "lines": 111,
+    "wrapper": true
+  },
+  {
+    "file": "renderer/icons.js",
+    "desc": "Inline SVG icon set",
+    "lines": 43,
+    "wrapper": true
+  },
+  {
+    "file": "renderer/js/state.js",
+    "desc": "Application state and persistence glue",
+    "lines": 177,
+    "wrapper": true
+  },
+  {
+    "file": "renderer/js/bus.js",
+    "desc": "Render bus shared by the modules",
+    "lines": 18,
+    "wrapper": true
+  },
+  {
+    "file": "renderer/js/format.js",
+    "desc": "Byte, time and percentage formatting",
+    "lines": 154,
+    "wrapper": true
+  },
+  {
+    "file": "renderer/js/log.js",
+    "desc": "Log panel writing and line classification",
+    "lines": 223,
+    "wrapper": true
+  },
+  {
+    "file": "renderer/js/settings.js",
+    "desc": "Renderer-side settings helpers",
+    "lines": 81,
+    "wrapper": true
+  },
+  {
+    "file": "renderer/js/scatter.js",
+    "desc": "Scatter loading and checksum handling",
+    "lines": 114,
+    "wrapper": true
+  },
+  {
+    "file": "renderer/js/plans.js",
+    "desc": "What every action would do, before it runs",
+    "lines": 634,
+    "wrapper": true
+  },
+  {
+    "file": "renderer/js/gpt.js",
+    "desc": "GPT read, backup and restore",
+    "lines": 386,
+    "wrapper": true
+  },
+  {
+    "file": "renderer/js/modal.js",
+    "desc": "Confirm and prompt dialogs",
+    "lines": 84,
+    "wrapper": true
+  },
+  {
+    "file": "renderer/js/jobs.js",
+    "desc": "Renderer job wrapper around the IPC runner",
+    "lines": 269,
+    "wrapper": true
+  },
+  {
+    "file": "renderer/js/device.js",
+    "desc": "Port scanning, connection and device info",
+    "lines": 816,
+    "wrapper": true
+  },
+  {
+    "file": "renderer/js/adb.js",
+    "desc": "ADB and fastboot flows",
+    "lines": 501,
+    "wrapper": true
+  },
+  {
+    "file": "renderer/js/operations.js",
+    "desc": "Every flash, read, erase and root operation",
+    "lines": 2265,
+    "wrapper": true
+  },
+  {
+    "file": "renderer/js/views.js",
+    "desc": "All panel rendering",
+    "lines": 1201,
+    "wrapper": true
+  },
+  {
+    "file": "renderer/js/actions.js",
+    "desc": "Button and control wiring",
+    "lines": 918,
+    "wrapper": true
+  },
+  {
+    "file": "renderer/js/about.js",
+    "desc": "About panel content",
+    "lines": 68,
+    "wrapper": true
+  },
+  {
+    "file": "renderer/js/main.js",
+    "desc": "Renderer start-up sequence",
+    "lines": 3569,
+    "wrapper": true
+  }
+]

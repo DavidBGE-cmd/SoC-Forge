@@ -1,0 +1,12 @@
+{
+  "name": "soc-forge",
+  "version": "3.0.1.0",
+  "description": "SoC-Forge - MTK, Unisoc and Qualcomm device toolkit",
+  "main": "main.js",
+  "author": "Shelby",
+  "license": "UNLICENSED",
+  "private": true,
+  "dependencies": {
+    "@xmldom/xmldom": "0.9.12"
+  }
+}

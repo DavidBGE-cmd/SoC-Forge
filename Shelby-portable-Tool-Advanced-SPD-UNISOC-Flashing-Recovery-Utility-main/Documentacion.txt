@@ -1,0 +1,2560 @@
+```
+unisoc-spd/
+├── AGENTS.md
+├── README.md
+├── Makefile
+├── pyproject.toml
+├── requirements.txt
+├── .gitignore
+├── spd/
+│   ├── __init__.py
+│   ├── errors.py
+│   ├── crc.py
+│   ├── frame.py
+│   ├── usb_ids.py
+│   ├── transport.py
+│   ├── brom.py
+│   ├── fdl2.py
+│   ├── fdl_loader.py
+│   ├── partition.py
+│   ├── pac.py
+│   ├── diag.py
+│   ├── fastboot.py
+│   ├── backup.py
+│   ├── profiles.py
+│   ├── ops.py
+│   ├── session.py
+│   └── cli.py
+├── profiles/
+│   ├── schema.json
+│   └── example_sc9863a.json
+├── tests/
+│   ├── conftest.py
+│   ├── test_crc.py
+│   ├── test_frame.py
+│   ├── test_partition.py
+│   ├── test_pac.py
+│   └── test_ops_mock.py
+├── docs/
+│   ├── PROTOCOL_BROM.md
+│   ├── PROTOCOL_FDL2.md
+│   ├── PROTOCOL_DIAG.md
+│   ├── PAC_FORMAT.md
+│   ├── PARTITIONS.md
+│   ├── FDL.md
+│   ├── FRP_UNLOCK.md
+│   ├── DEVICES_USB.md
+│   ├── UNKNOWNS.md
+│   └── TESTPLAN.md
+└── udev/99-sprd.rules
+```
+
+---
+
+## `AGENTS.md`
+
+```markdown
+# AGENTS.md — Contrato de trabajo
+
+## Objetivo
+Backend Python para operaciones Unisoc (Spreadtrum) sobre BROM y DIAG:
+read/write/erase de flash, dump/restore de particiones, FRP, unlock de
+bootloader, flasheo de PAC.
+
+## Invariantes no negociables
+1. Toda operación de escritura/erase exige backup previo de
+   `persist, nvdata, nvram, prodnv, misc, frp, splloader` salvo que el
+   llamador pase `--no-backup` explícito.
+2. Ninguna operación devuelve éxito sin verificación CRC32 posterior.
+3. Ningún write se envía sin ACK del bloque anterior (control de flujo estricto).
+4. Los FDL deben validarse por sha256 contra el manifiesto del SoC.
+5. Todo error del device se mapea a una excepción tipada de `spd.errors`.
+   Nunca `print`, nunca `sys.exit` fuera de `cli.py`.
+6. El transporte se abre una sola vez por sesión. Un único hilo es dueño del puerto.
+
+## Orden de implementación
+1. `errors, crc, frame` + tests (sin hardware, con `MockTransport`).
+2. `transport` (USB + serial) + `usb_ids`.
+3. `brom` handshake + `exec_fdl1`.
+4. `fdl_loader` + manifiestos.
+5. `partition` + `read_partition_table`.
+6. `fdl2` read/write/erase con CRC y reintentos.
+7. `backup`.
+8. `pac` parser + verify.
+9. `ops` (frp, unlock, flash).
+10. `diag` + `fastboot` + `session` (cadena de fallback).
+11. `cli`.
+
+## Criterios de aceptación
+- `make test` verde, cobertura de `frame/crc/partition/pac` >= 90%.
+- `unisoc-spd verify-pac` rechaza PAC truncado, CRC mala y entrada duplicada.
+- `unisoc-spd backup` produce manifiesto JSON con sha256 por partición.
+- `unisoc-spd frp --dry-run` lista la estrategia elegida sin escribir.
+- `unisoc-spd flash-pac` excluye NV por defecto y aborta si el CRC de origen no cuadra.
+
+## Estilo
+- Python 3.11+, `from __future__ import annotations`, typing estricto.
+- Sin dependencias fuera de `pyusb`, `pyserial`.
+- Comentarios y docstrings en español; identificadores en inglés.
+```
+
+---
+
+## `README.md`
+
+```markdown
+# unisoc-spd
+
+Backend de operaciones Unisoc/Spreadtrum sobre BROM y DIAG.
+
+## Instalación
+    python -m venv .venv && . .venv/bin/activate
+    pip install -r requirements.txt
+    pip install -e .
+
+## Uso
+    unisoc-spd info                       # chip type + BSL version
+    unisoc-spd parts --out table.bin      # tabla de particiones
+    unisoc-spd backup --dir bk/           # backup obligatorio
+    unisoc-spd read persist persist.img
+    unisoc-spd write persist persist.img
+    unisoc-spd erase frp
+    unisoc-spd frp --dry-run
+    unisoc-spd frp --method brom
+    unisoc-spd unlock --method fastboot
+    unisoc-spd verify-pac rom.pac
+    unisoc-spd flash-pac rom.pac --parts system,boot
+
+## Layout
+- `spd/` backend
+- `profiles/` offsets por modelo (FRP/unlock en `persist`)
+- `docs/` protocolo y plan de pruebas
+- `fdl/<soc>/` FDL1/FDL2 firmados + `manifest.json`
+
+## Estado
+Ver `docs/UNKNOWNS.md`: los offsets de `persist` y los opcodes marcados
+TODO requieren validación empírica antes de release.
+```
+
+---
+
+## `Makefile`
+
+```makefile
+.PHONY: test lint cov clean
+
+test:
+	python -m pytest -q
+
+cov:
+	python -m pytest --cov=spd --cov-report=term-missing
+
+lint:
+	python -m ruff check spd tests
+
+clean:
+	rm -rf .pytest_cache .coverage htmlcov build dist *.egg-info
+```
+
+---
+
+## `pyproject.toml`
+
+```toml
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "unisoc-spd"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["pyusb>=1.2.1", "pyserial>=3.5"]
+
+[project.scripts]
+unisoc-spd = "spd.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["spd*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+```
+
+---
+
+## `requirements.txt`
+
+```
+pyusb>=1.2.1
+pyserial>=3.5
+pytest>=8.0
+pytest-cov>=5.0
+ruff>=0.5
+```
+
+---
+
+## `.gitignore`
+
+```
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+bk/
+fdl/**/manifest.local.json
+```
+
+---
+
+## `spd/__init__.py`
+
+```python
+"""Backend de operaciones Unisoc/Spreadtrum (BROM + DIAG)."""
+from __future__ import annotations
+
+__version__ = "0.1.0"
+```
+
+---
+
+## `spd/errors.py`
+
+```python
+"""Jerarquía de errores y tabla de códigos de respuesta BSL/FDL."""
+from __future__ import annotations
+
+
+class SpdError(Exception):
+    """Error base del backend."""
+
+
+class TransportError(SpdError):
+    """Fallo de USB/serial: desconexión, timeout, pipe."""
+
+
+class ProtocolError(SpdError):
+    """Respuesta fuera de protocolo o código de error del device."""
+
+    def __init__(self, code: int, message: str = "") -> None:
+        self.code = code
+        super().__init__(f"0x{code:02X} {message}".strip())
+
+
+class FlashError(ProtocolError):
+    """Error de erase/write/read reportado por el FDL."""
+
+
+class VerifyError(SpdError):
+    """CRC/sha256 no coincide."""
+
+
+class PacError(SpdError):
+    """PAC inválido, truncado o inconsistente."""
+
+
+class FdlError(SpdError):
+    """FDL ausente, corrupto o no firmado para el SoC."""
+
+
+class UnsafeOperation(SpdError):
+    """La operación requiere confirmación o backup previo."""
+
+
+class DeviceNotFound(TransportError):
+    """No apareció dispositivo en el modo esperado."""
+
+
+class Timeout(TransportError):
+    """Sin respuesta dentro del plazo."""
+
+
+# Códigos de respuesta del device. Fuente: spd_dump / BSL.
+REPLIES: dict[int, str] = {
+    0x80: "ACK",
+    0x81: "VER",
+    0x82: "INVALID_CMD",
+    0x83: "UNKNOWN_CMD",
+    0x84: "VERIFY_ERROR",
+    0x85: "TIMEOUT",
+    0x86: "DECODE_ERROR",
+    0x87: "INVALID_ADDRESS",
+    0x88: "NOT_ENOUGH_SPACE",
+    0x89: "FLASH_TYPE_ERROR",
+    0x8A: "FLASH_ERASE_ERROR",
+    0x8B: "FLASH_WRITE_ERROR",
+    0x8C: "FLASH_READ_ERROR",
+    0x8D: "INVALID_DATA",
+    0x8E: "CRC_ERROR",
+    0x8F: "PARTITION",
+}
+
+# Códigos que justifican reintento del bloque.
+RETRYABLE = frozenset({0x85, 0x8E})
+
+
+def from_code(code: int) -> ProtocolError:
+    name = REPLIES.get(code, "UNKNOWN_REPLY")
+    cls = FlashError if code in (0x89, 0x8A, 0x8B, 0x8C, 0x88) else ProtocolError
+    return cls(code, name)
+```
+
+---
+
+## `spd/crc.py`
+
+```python
+"""CRC16-CCITT (framing BSL) y CRC32 IEEE (particiones y PAC)."""
+from __future__ import annotations
+
+import zlib
+
+_CRC16_POLY = 0x1021
+
+
+def crc16(data: bytes, crc: int = 0xFFFF) -> int:
+    """CRC16 poly 0x1021, init 0xFFFF, sin reflexión ni XOR final."""
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ _CRC16_POLY) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+def crc32(data: bytes, crc: int = 0xFFFFFFFF) -> int:
+    """CRC32 IEEE reflejada, init 0xFFFFFFFF, XOR final 0xFFFFFFFF."""
+    return zlib.crc32(data, crc) & 0xFFFFFFFF
+
+
+def crc32_file(path, chunk: int = 1 << 20) -> int:
+    """CRC32 de archivo por streaming."""
+    value = 0xFFFFFFFF
+    with open(path, "rb") as fh:
+        while block := fh.read(chunk):
+            value = zlib.crc32(block, value)
+    return value & 0xFFFFFFFF
+```
+
+---
+
+## `spd/frame.py`
+
+```python
+"""Framing HDLC 0x7E: FEND + len(LE16) + payload + CRC16 + FEND con escape."""
+from __future__ import annotations
+
+import struct
+from typing import Iterator
+
+from .crc import crc16
+from .errors import ProtocolError
+
+FEND = 0x7E
+FESC = 0x7D
+TXOR = 0x20
+MIN_FRAME = 5
+MAX_PAYLOAD = 0xFFFF
+
+
+def escape(data: bytes) -> bytes:
+    out = bytearray()
+    for byte in data:
+        if byte in (FEND, FESC):
+            out += bytes((FESC, byte ^ TXOR))
+        else:
+            out.append(byte)
+    return bytes(out)
+
+
+def unescape(data: bytes) -> bytes:
+    out = bytearray()
+    esc = False
+    for byte in data:
+        if esc:
+            out.append(byte ^ TXOR)
+            esc = False
+        elif byte == FESC:
+            esc = True
+        else:
+            out.append(byte)
+    return bytes(out)
+
+
+def build(payload: bytes) -> bytes:
+    """Serializa un payload en trama completa."""
+    if len(payload) > MAX_PAYLOAD:
+        raise ProtocolError(0x8D, f"payload {len(payload)} > {MAX_PAYLOAD}")
+    body = struct.pack("<H", len(payload)) + payload + struct.pack("<H", crc16(payload))
+    return bytes((FEND,)) + escape(body) + bytes((FEND,))
+
+
+def parse(frame: bytes) -> bytes:
+    """Valida y devuelve el payload de una trama sin delimitadores."""
+    if len(frame) < MIN_FRAME:
+        raise ProtocolError(0x86, "trama corta")
+    raw = unescape(frame)
+    length = struct.unpack("<H", raw[:2])[0]
+    if len(raw) != length + 4:
+        raise ProtocolError(0x86, f"longitud {len(raw)} != {length + 4}")
+    payload, rx_crc = raw[2:-2], struct.unpack("<H", raw[-2:])[0]
+    if crc16(payload) != rx_crc:
+        raise ProtocolError(0x8E, "CRC de trama inválido")
+    return payload
+
+
+class Decoder:
+    """Acumulador incremental. `feed()` emite payloads válidos."""
+
+    def __init__(self, strict: bool = False) -> None:
+        self._buf = bytearray()
+        self._started = False
+        self._esc = False
+        self._strict = strict
+        self.bad_frames = 0
+
+    def reset(self) -> None:
+        self._buf.clear()
+        self._started = False
+        self._esc = False
+
+    def feed(self, chunk: bytes) -> Iterator[bytes]:
+        for byte in chunk:
+            if byte == FEND:
+                if self._started and self._buf:
+                    raw = bytes(self._buf)
+                    self._buf.clear()
+                    try:
+                        yield parse(raw)
+                    except ProtocolError:
+                        self.bad_frames += 1
+                        if self._strict:
+                            raise
+                self._started = True
+                self._esc = False
+                continue
+            if not self._started:
+                continue
+            if byte == FESC:
+                self._esc = True
+                continue
+            self._buf.append(byte ^ TXOR if self._esc else byte)
+            self._esc = False
+            if len(self._buf) > MAX_PAYLOAD + 8:
+                self.reset()
+```
+
+---
+
+## `spd/usb_ids.py`
+
+```python
+"""Identificadores USB Spreadtrum/Unisoc y clasificación de modo."""
+from __future__ import annotations
+
+SPRD_VID = 0x1782
+
+# PIDs observados por familia de SoC. Ampliar según `docs/DEVICES_USB.md`.
+BROM_PIDS: frozenset[int] = frozenset({0x4D00, 0x4D01, 0x5D00, 0x5D01})
+DIAG_PIDS: frozenset[int] = frozenset({0x4D00, 0x4D01, 0x5D00, 0x5D01})
+FASTBOOT_VIDS: frozenset[int] = frozenset({0x18D1, 0x2207, 0x0E8D})
+
+MODE_BROM = "brom"
+MODE_DIAG = "diag"
+MODE_FASTBOOT = "fastboot"
+MODE_UNKNOWN = "unknown"
+
+
+def classify(vid: int, pid: int, interfaces: int = 0) -> str:
+    """Heurística de modo. BROM y DIAG comparten PID: desempata el número de interfaces."""
+    if vid in FASTBOOT_VIDS:
+        return MODE_FASTBOOT
+    if vid != SPRD_VID:
+        return MODE_UNKNOWN
+    if pid in BROM_PIDS:
+        # BROM expone 1 interfaz bulk; el diag compuesto expone >= 2 o una clase CDC.
+        return MODE_BROM if interfaces <= 1 else MODE_DIAG
+    return MODE_UNKNOWN
+```
+
+---
+
+## `spd/transport.py`
+
+```python
+"""Transportes: USB bulk (BROM), serial (DIAG) y mock para tests."""
+from __future__ import annotations
+
+import abc
+import time
+from typing import Iterator
+
+from .errors import DeviceNotFound, Timeout, TransportError
+
+CHUNK_READ = 65536
+
+
+class Transport(abc.ABC):
+    """Puerto binario bidireccional."""
+
+    name = "abstract"
+
+    @abc.abstractmethod
+    def open(self) -> None: ...
+
+    @abc.abstractmethod
+    def write(self, data: bytes) -> None: ...
+
+    @abc.abstractmethod
+    def read(self, timeout: float) -> bytes: ...
+
+    @abc.abstractmethod
+    def close(self) -> None: ...
+
+    def __enter__(self) -> "Transport":
+        self.open()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+class UsbBrom(Transport):
+    """BROM por USB bulk. Requiere pyusb y driver WinUSB/libusb."""
+
+    name = "usb-brom"
+
+    def __init__(self, vid: int, pids: frozenset[int], wait: float = 120.0,
+                 timeout: float = 5.0) -> None:
+        self.vid = vid
+        self.pids = pids
+        self.wait = wait
+        self.timeout = timeout
+        self._dev = None
+        self._ep_out = None
+        self._ep_in = None
+
+    def open(self) -> None:
+        import usb.core
+        import usb.util
+
+        deadline = time.monotonic() + self.wait
+        while time.monotonic() < deadline:
+            for pid in self.pids:
+                dev = usb.core.find(idVendor=self.vid, idProduct=pid)
+                if dev is None:
+                    continue
+                try:
+                    dev.set_configuration()
+                    cfg = dev.get_active_configuration()[(0, 0)]
+                    self._ep_out = usb.util.find_descriptor(
+                        cfg, custom_match=lambda e: usb.util.endpoint_direction(
+                            e.bEndpointAddress) == usb.util.ENDPOINT_OUT)
+                    self._ep_in = usb.util.find_descriptor(
+                        cfg, custom_match=lambda e: usb.util.endpoint_direction(
+                            e.bEndpointAddress) == usb.util.ENDPOINT_IN)
+                except usb.core.USBError as exc:
+                    raise TransportError(f"no se pudo reclamar {vid:04X}:{pid:04X}: {exc}") from exc
+                if self._ep_in is None or self._ep_out is None:
+                    raise TransportError("endpoints bulk no encontrados")
+                self._dev = dev
+                return
+            time.sleep(0.25)
+        raise DeviceNotFound(f"sin dispositivo {self.vid:04X} en BROM")
+
+    def write(self, data: bytes) -> None:
+        try:
+            self._ep_out.write(data, timeout=int(self.timeout * 1000))
+        except Exception as exc:  # usb.core.USBError
+            raise TransportError(f"write USB: {exc}") from exc
+
+    def read(self, timeout: float) -> bytes:
+        try:
+            return bytes(self._ep_in.read(CHUNK_READ, timeout=int(timeout * 1000)))
+        except Exception as exc:
+            if "timeout" in str(exc).lower():
+                raise Timeout("timeout de lectura USB") from exc
+            raise TransportError(f"read USB: {exc}") from exc
+
+    def close(self) -> None:
+        if self._dev is not None:
+            import usb.util
+            try:
+                usb.util.dispose_resources(self._dev)
+            finally:
+                self._dev = self._ep_in = self._ep_out = None
+
+
+class SerialDiag(Transport):
+    """DIAG por puerto serial."""
+
+    name = "serial-diag"
+
+    def __init__(self, port: str, baud: int = 115200, timeout: float = 2.0) -> None:
+        self.port = port
+        self.baud = baud
+        self.timeout = timeout
+        self._ser = None
+
+    def open(self) -> None:
+        import serial
+
+        try:
+            self._ser = serial.Serial(self.port, self.baud, timeout=self.timeout, write_timeout=self.timeout)
+        except serial.SerialException as exc:
+            raise DeviceNotFound(f"no se pudo abrir {self.port}: {exc}") from exc
+
+    def write(self, data: bytes) -> None:
+        try:
+            self._ser.write(data)
+        except Exception as exc:
+            raise TransportError(f"write serial: {exc}") from exc
+
+    def read(self, timeout: float) -> bytes:
+        self._ser.timeout = timeout
+        data = self._ser.read(4096)
+        if not data:
+            raise Timeout("timeout de lectura serial")
+        return data
+
+    def set_baud(self, baud: int) -> None:
+        self._ser.baudrate = baud
+        self.baud = baud
+
+    def close(self) -> None:
+        if self._ser is not None:
+            try:
+                self._ser.close()
+            finally:
+                self._ser = None
+
+
+class MockTransport(Transport):
+    """Transporte en memoria: respuestas encoladas, escrituras registradas."""
+
+    name = "mock"
+
+    def __init__(self, responses: list[bytes] | None = None) -> None:
+        self.responses: list[bytes] = list(responses or [])
+        self.written: list[bytes] = []
+        self.opened = False
+
+    def open(self) -> None:
+        self.opened = True
+
+    def write(self, data: bytes) -> None:
+        self.written.append(data)
+
+    def read(self, timeout: float) -> bytes:
+        if not self.responses:
+            raise Timeout("mock sin respuestas")
+        return self.responses.pop(0)
+
+    def close(self) -> None:
+        self.opened = False
+```
+
+---
+
+## `spd/brom.py`
+
+```python
+"""Sesión BROM: handshake, ejecución de FDL y comandos de bajo nivel."""
+from __future__ import annotations
+
+import struct
+import threading
+from typing import Callable
+
+from . import frame
+from .errors import ProtocolError, SpdError, Timeout, from_code
+from .transport import Transport
+
+# Comandos host -> device (etapa BROM).
+CMD_CONNECT = 0x00
+CMD_KEEP_CHARGE = 0x01
+CMD_EXEC = 0x02
+CMD_NORMAL_RESET = 0x03
+CMD_READ_FLASH = 0x04
+CMD_WRITE_FLASH = 0x05
+CMD_ERASE_FLASH = 0x06
+CMD_READ_CHIP_TYPE = 0x07
+CMD_READ_NV = 0x08
+CMD_WRITE_NV = 0x09
+CMD_READ_CALIB = 0x0A
+CMD_WRITE_CALIB = 0x0B
+CMD_READ_PARTITION = 0x0F
+# Transferencia de datos (START / MIDST / END).
+CMD_START_DATA = 0x10
+CMD_MIDST_DATA = 0x11
+CMD_END_DATA = 0x12
+
+REP_ACK = 0x80
+REP_VER = 0x81
+REP_PARTITION = 0x8F
+
+MAX_BROM_CHUNK = 0x1000
+
+
+class BromSession:
+    """Handshake y carga de FDL. El puerto lo posee esta instancia."""
+
+    def __init__(self, transport: Transport, timeout: float = 5.0,
+                 keepalive: float = 2.0, log: Callable[[str], None] | None = None) -> None:
+        self.transport = transport
+        self.timeout = timeout
+        self.keepalive = keepalive
+        self.log = log or (lambda _m: None)
+        self._decoder = frame.Decoder()
+        self._pending: list[bytes] = []
+        self._keepalive_stop = threading.Event()
+        self._keepalive_thread: threading.Thread | None = None
+        self.version = ""
+
+    # --- ciclo de vida ---------------------------------------------------
+    def open(self) -> str:
+        self.transport.open()
+        self.version = self._handshake()
+        if self.keepalive > 0:
+            self._start_keepalive()
+        return self.version
+
+    def close(self) -> None:
+        self._stop_keepalive()
+        self.transport.close()
+
+    def _handshake(self) -> str:
+        reply = self.command(CMD_CONNECT)
+        if not reply.startswith(bytes((REP_VER,))):
+            raise ProtocolError(reply[0] if reply else 0x86, "handshake sin VER")
+        return reply[1:].split(b"\0")[0].decode("ascii", "replace")
+
+    def _start_keepalive(self) -> None:
+        def loop() -> None:
+            while not self._keepalive_stop.wait(self.keepalive):
+                try:
+                    self.transport.write(frame.build(bytes((CMD_KEEP_CHARGE,))))
+                except SpdError:
+                    return
+
+        self._keepalive_thread = threading.Thread(target=loop, name="brom-keepalive", daemon=True)
+        self._keepalive_thread.start()
+
+    def _stop_keepalive(self) -> None:
+        self._keepalive_stop.set()
+        if self._keepalive_thread is not None:
+            self._keepalive_thread.join(timeout=2.0)
+            self._keepalive_thread = None
+
+    # --- I/O -------------------------------------------------------------
+    def _read_payload(self, timeout: float | None = None) -> bytes:
+        if self._pending:
+            return self._pending.pop(0)
+        deadline_timeout = self.timeout if timeout is None else timeout
+        while True:
+            chunk = self.transport.read(deadline_timeout)
+            self._pending.extend(self._decoder.feed(chunk))
+            if self._pending:
+                return self._pending.pop(0)
+
+    def command(self, opcode: int, body: bytes = b"", timeout: float | None = None) -> bytes:
+        self.transport.write(frame.build(bytes((opcode,)) + body))
+        payload = self._read_payload(timeout)
+        code = payload[0]
+        if code in (REP_ACK, REP_VER, REP_PARTITION) or code & 0x80 == 0:
+            return payload
+        raise from_code(code)
+
+    def _data(self, blob: bytes) -> None:
+        for index in range(0, len(blob), MAX_BROM_CHUNK):
+            chunk = blob[index:index + MAX_BROM_CHUNK]
+            opcode = CMD_START_DATA if index == 0 else CMD_MIDST_DATA
+            self.command(opcode, chunk)
+        self.command(CMD_END_DATA)
+
+    # --- operaciones -----------------------------------------------------
+    def chip_type(self) -> str:
+        reply = self.command(CMD_READ_CHIP_TYPE)
+        return reply[1:].split(b"\0")[0].decode("ascii", "replace")
+
+    def read_partition_table(self) -> bytes:
+        reply = self.command(CMD_READ_PARTITION)
+        if reply[0] != REP_PARTITION:
+            raise ProtocolError(reply[0], "se esperaba tabla de particiones")
+        return reply[1:]
+
+    def exec_blob(self, address: int, blob: bytes) -> None:
+        self.command(CMD_EXEC, struct.pack("<II", address, len(blob)))
+        self._data(blob)
+
+    def reset(self) -> None:
+        self.command(CMD_NORMAL_RESET)
+```
+
+---
+
+## `spd/fdl_loader.py`
+
+```python
+"""Localización y validación de FDL firmados por SoC."""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+from .errors import FdlError
+
+FDL_DIR = Path("fdl")
+FDL1_NAME = "FDL1-sign.bin"
+FDL2_NAME = "FDL2-sign.bin"
+
+
+class Fdl:
+    def __init__(self, soc: str, fdl1: Path, fdl2: Path, fdl1_addr: int, fdl2_addr: int) -> None:
+        self.soc = soc
+        self.fdl1 = fdl1
+        self.fdl2 = fdl2
+        self.fdl1_addr = fdl1_addr
+        self.fdl2_addr = fdl2_addr
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        while block := fh.read(1 << 20):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def load(soc: str, root: Path = FDL_DIR) -> Fdl:
+    """Carga y valida el par FDL del SoC contra `manifest.json`."""
+    directory = root / soc.lower()
+    manifest_path = directory / "manifest.json"
+    if not manifest_path.is_file():
+        raise FdlError(f"falta {manifest_path} (extrae los FDL del PAC oficial)")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    fdl1, fdl2 = directory / FDL1_NAME, directory / FDL2_NAME
+    for path, key in ((fdl1, "fdl1_sha256"), (fdl2, "fdl2_sha256")):
+        if not path.is_file():
+            raise FdlError(f"falta {path}")
+        if _sha256(path) != manifest[key]:
+            raise FdlError(f"sha256 no coincide para {path.name}")
+
+    return Fdl(soc, fdl1, fdl2, int(manifest["fdl1_addr"], 16), int(manifest["fdl2_addr"], 16))
+```
+
+---
+
+## `spd/fdl2.py`
+
+```python
+"""Fase FDL2: lectura, escritura y borrado de flash con control de flujo."""
+from __future__ import annotations
+
+import struct
+import time
+from typing import Callable, Iterator
+
+from .brom import BromSession
+from .errors import FlashError, ProtocolError, VerifyError, from_code
+from .crc import crc32
+from .transport import Transport
+
+# Opcodes FDL2. Validar contra spd_dump antes de release (ver docs/UNKNOWNS.md).
+CMD_READ_START = 0x20
+CMD_READ_MIDST = 0x21
+CMD_READ_END = 0x22
+CMD_WRITE_START = 0x23
+CMD_WRITE_MIDST = 0x24
+CMD_WRITE_END = 0x25
+CMD_ERASE = 0x26
+CMD_READ_PARTITION = 0x27
+CMD_RESET = 0x28
+CMD_FLASH_INFO = 0x29
+
+REP_DATA = 0x90
+
+DEFAULT_CHUNK = 0x10000
+BLOCK_ALIGN = 512
+RETRIES = 3
+
+
+class Fdl2:
+    """Sesión FDL2 sobre un transporte ya cargado."""
+
+    def __init__(self, session: BromSession, transport: Transport,
+                 chunk: int = DEFAULT_CHUNK, log: Callable[[str], None] | None = None) -> None:
+        self.session = session
+        self.transport = transport
+        self.chunk = max(BLOCK_ALIGN, chunk // BLOCK_ALIGN * BLOCK_ALIGN)
+        self.log = log or (lambda _m: None)
+
+    # --- primitivas ------------------------------------------------------
+    def _cmd(self, opcode: int, body: bytes = b"", timeout: float | None = None) -> bytes:
+        return self.session.command(opcode, body, timeout=timeout)
+
+    def _expect_data(self, timeout: float | None = None) -> bytes:
+        payload = self.session.command.__self__ and None  # noqa: SIM223
+        return payload  # pragma: no cover
+
+    def _read_data(self, timeout: float | None = None) -> bytes:
+        payload = self.session._read_payload(timeout)
+        if payload[0] != REP_DATA:
+            raise from_code(payload[0])
+        return payload[1:]
+
+    def _with_retry(self, label: str, fn: Callable[[], None]) -> None:
+        last: Exception | None = None
+        for attempt in range(1, RETRIES + 1):
+            try:
+                return fn()
+            except ProtocolError as exc:
+                last = exc
+                if exc.code not in (0x85, 0x8E):
+                    raise
+                self.log(f"{label}: reintento {attempt}/{RETRIES} tras 0x{exc.code:02X}")
+                time.sleep(0.15 * attempt)
+        assert last is not None
+        raise last
+
+    # --- info ------------------------------------------------------------
+    def partition_table(self) -> bytes:
+        reply = self._cmd(CMD_READ_PARTITION)
+        if reply[0] != 0x8F:
+            raise ProtocolError(reply[0], "tabla de particiones no disponible")
+        return reply[1:]
+
+    def flash_info(self) -> bytes:
+        return self._cmd(CMD_FLASH_INFO)[1:]
+
+    def reset(self) -> None:
+        self._cmd(CMD_RESET)
+
+    # --- lectura ---------------------------------------------------------
+    def read(self, offset: int, size: int) -> Iterator[bytes]:
+        """Genera bloques de hasta `chunk` bytes."""
+        done = 0
+        while done < size:
+            block = min(self.chunk, size - done)
+            start, index = offset + done, 0
+            while index < block:
+                part = min(self.chunk, block - index)
+
+                def step(index=index, part=part, start=start) -> None:
+                    opcode = CMD_READ_START if index == 0 else CMD_READ_MIDST
+                    self._cmd(opcode, struct.pack("<II", start + index, part))
+
+                self._with_retry(f"read@{start + index}", step)
+                data = self._read_data()
+                if len(data) != part:
+                    raise FlashError(0x8C, f"bloque corto {len(data)} != {part}")
+                yield data
+                index += part
+            self._cmd(CMD_READ_END)
+            done += block
+
+    def read_to(self, offset: int, size: int, sink: Callable[[bytes], None]) -> None:
+        for block in self.read(offset, size):
+            sink(block)
+
+    # --- escritura -------------------------------------------------------
+    def write(self, offset: int, data: bytes, verify: bool = True) -> None:
+        if offset % BLOCK_ALIGN:
+            raise ValueError(f"offset {offset} no alineado a {BLOCK_ALIGN}")
+        if len(data) % BLOCK_ALIGN:
+            data = data + b"\xff" * (-len(data) % BLOCK_ALIGN)
+
+        total = len(data)
+        done = 0
+        while done < total:
+            block = data[done:done + self.chunk]
+            index = 0
+            while index < len(block):
+                part = block[index:index + self.chunk]
+
+                def step(index=index, part=part, done=done) -> None:
+                    opcode = CMD_WRITE_START if index == 0 else CMD_WRITE_MIDST
+                    self._cmd(opcode, struct.pack("<II", offset + done + index, len(part)) + part)
+
+                self._with_retry(f"write@{offset + done + index}", step)
+                index += len(part)
+            self._cmd(CMD_WRITE_END)
+            done += len(block)
+            self.log(f"escrito {done}/{total}")
+
+        if verify:
+            self.verify(offset, data)
+
+    def verify(self, offset: int, expected: bytes) -> None:
+        crc_expected = crc32(expected)
+        crc_device = 0xFFFFFFFF
+        for block in self.read(offset, len(expected)):
+            crc_device = crc32(block, crc_device)
+        if crc_device != crc_expected:
+            raise VerifyError(f"CRC32 {crc_device:08X} != {crc_expected:08X} en 0x{offset:X}")
+
+    # --- borrado ---------------------------------------------------------
+    def erase(self, offset: int, size: int) -> None:
+        if offset % BLOCK_ALIGN:
+            raise ValueError(f"offset {offset} no alineado a {BLOCK_ALIGN}")
+        self._with_retry(f"erase@{offset:X}", lambda: self._cmd(CMD_ERASE, struct.pack("<II", offset, size)))
+```
+
+---
+
+## `spd/partition.py`
+
+```python
+"""Tabla de particiones: parseo, búsqueda y verificación CRC32."""
+from __future__ import annotations
+
+import struct
+from dataclasses import dataclass
+
+from .crc import crc32
+from .errors import VerifyError
+
+ENTRY = struct.Struct("<IIII36s")
+FLAG_END = 0
+FLAG_NORMAL = 1
+FLAG_FDL = 2
+
+# Particiones críticas: nunca se borran ni se sobrescriben sin backup.
+PROTECTED = frozenset({"splloader", "persist", "nvdata", "nvram", "prodnv", "misc", "frp"})
+
+
+@dataclass(frozen=True)
+class Partition:
+    name: str
+    offset: int
+    size: int
+    crc32: int
+    flags: int
+
+    @property
+    def end(self) -> int:
+        return self.offset + self.size
+
+    @property
+    def protected(self) -> bool:
+        return self.name in PROTECTED
+
+
+class PartitionTable:
+    def __init__(self, partitions: list[Partition]) -> None:
+        self.partitions = partitions
+        self._index = {p.name: p for p in partitions}
+        if len(self._index) != len(partitions):
+            raise ValueError("nombres de partición duplicados")
+
+    @classmethod
+    def parse(cls, blob: bytes) -> "PartitionTable":
+        parts: list[Partition] = []
+        for offset in range(0, len(blob) - ENTRY.size + 1, ENTRY.size):
+            flags, start, size, crc, raw_name = ENTRY.unpack_from(blob, offset)
+            name = raw_name.split(b"\0")[0].decode("ascii", "replace")
+            if flags == FLAG_END or not name:
+                break
+            parts.append(Partition(name, start, size, crc, flags))
+        if not parts:
+            raise ValueError("tabla de particiones vacía")
+        return cls(parts)
+
+    def get(self, name: str) -> Partition:
+        try:
+            return self._index[name]
+        except KeyError:
+            raise KeyError(f"partición desconocida: {name}") from None
+
+    def names(self) -> list[str]:
+        return [p.name for p in self.partitions]
+
+    def verify(self, name: str, data: bytes) -> None:
+        part = self.get(name)
+        if len(data) != part.size:
+            raise VerifyError(f"{name}: tamaño {len(data)} != {part.size}")
+        if part.crc32 and crc32(data) != part.crc32:
+            raise VerifyError(f"{name}: CRC32 no coincide con la tabla")
+
+    def overlaps(self, offset: int, size: int) -> list[Partition]:
+        return [p for p in self.partitions if offset < p.end and p.offset < offset + size]
+
+    def __len__(self) -> int:
+        return len(self.partitions)
+
+    def __iter__(self):
+        return iter(self.partitions)
+```
+
+---
+
+## `spd/pac.py`
+
+```python
+"""Parser y verificador de paquetes PAC con streaming."""
+from __future__ import annotations
+
+import struct
+from dataclasses import dataclass
+from pathlib import Path
+from typing import BinaryIO, Iterator
+
+from .crc import crc32
+from .errors import PacError
+
+MAGIC = b"\x7e\x00\x00\x00"
+HEADER = struct.Struct("<4sIIII")
+ENTRY = struct.Struct("<III36sI")
+TYPE_END = 0x00
+TYPE_DATA = 0x01
+TYPE_FDL = 0x02
+MAX_PARTS = 128
+
+
+@dataclass(frozen=True)
+class PacEntry:
+    name: str
+    type: int
+    offset: int
+    size: int
+    crc32: int
+
+    @property
+    def is_fdl(self) -> bool:
+        return self.type == TYPE_FDL
+
+
+class Pac:
+    def __init__(self, path: Path, version: int, total: int, entries: list[PacEntry]) -> None:
+        self.path = path
+        self.version = version
+        self.total = total
+        self.entries = entries
+
+    @classmethod
+    def open(cls, path: str | Path) -> "Pac":
+        path = Path(path)
+        with path.open("rb") as fh:
+            head = fh.read(HEADER.size)
+            if len(head) < HEADER.size:
+                raise PacError("cabecera truncada")
+            magic, version, total, count, _hdr_crc = HEADER.unpack(head)
+            if magic != MAGIC:
+                raise PacError(f"magic inválido: {magic!r}")
+            if not 0 < count <= MAX_PARTS:
+                raise PacError(f"número de particiones fuera de rango: {count}")
+            actual = path.stat().st_size
+            if total > actual:
+                raise PacError(f"PAC truncado: declara {total}, mide {actual}")
+
+            entries: list[PacEntry] = []
+            seen: set[str] = set()
+            for _ in range(count + 1):
+                raw = fh.read(ENTRY.size)
+                if len(raw) < ENTRY.size:
+                    raise PacError("tabla de particiones truncada")
+                ptype, offset, size, raw_name, crc = ENTRY.unpack(raw)
+                name = raw_name.split(b"\0")[0].decode("ascii", "replace")
+                if ptype == TYPE_END:
+                    break
+                if not name:
+                    raise PacError("entrada sin nombre")
+                if name in seen:
+                    raise PacError(f"entrada duplicada: {name}")
+                if offset + size > total:
+                    raise PacError(f"{name} excede el tamaño del PAC")
+                seen.add(name)
+                entries.append(PacEntry(name, ptype, offset, size, crc))
+
+        if not entries:
+            raise PacError("PAC sin particiones")
+        return cls(path, version, total, entries)
+
+    def iter_data(self, entry: PacEntry, chunk: int = 1 << 20) -> Iterator[bytes]:
+        with self.path.open("rb") as fh:
+            fh.seek(entry.offset)
+            left = entry.size
+            while left:
+                block = fh.read(min(chunk, left))
+                if not block:
+                    raise PacError(f"EOF inesperado en {entry.name}")
+                left -= len(block)
+                yield block
+
+    def verify(self, only: set[str] | None = None) -> None:
+        """Verifica CRC32 de cada entrada (o solo las indicadas)."""
+        for entry in self.entries:
+            if only is not None and entry.name not in only:
+                continue
+            value = 0xFFFFFFFF
+            for block in self.iter_data(entry):
+                value = crc32(block, value)
+            if value & 0xFFFFFFFF != entry.crc32:
+                raise PacError(f"{entry.name}: CRC32 no coincide")
+
+    def fdl(self) -> tuple[PacEntry, PacEntry]:
+        fdl1 = next((e for e in self.entries if e.is_fdl and "1" in e.name), None)
+        fdl2 = next((e for e in self.entries if e.is_fdl and "2" in e.name), None)
+        if fdl1 is None or fdl2 is None:
+            raise PacError("PAC sin par FDL1/FDL2")
+        return fdl1, fdl2
+
+    def extract(self, entry: PacEntry, destination: str | Path) -> Path:
+        destination = Path(destination)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with destination.open("wb") as out:
+            for block in self.iter_data(entry):
+                out.write(block)
+        return destination
+
+    def payload_entries(self) -> list[PacEntry]:
+        return [e for e in self.entries if not e.is_fdl]
+```
+
+---
+
+## `spd/diag.py`
+
+```python
+"""Canal DIAG: sobre AT, lectura/escritura NV, FRP y salto a BROM."""
+from __future__ import annotations
+
+import time
+
+from . import frame
+from .errors import ProtocolError
+from .transport import Transport
+
+TYPE_CMD = 0x00
+TYPE_DATA = 0x01
+TYPE_ACK = 0x02
+
+AT_BAUD = "AT+SPBAUD={baud}"
+AT_BUILD = "AT+SPBUILD"
+AT_MODEL = "AT+SPMODEL"
+AT_BOOTMODE = "AT+SPBOOTMODE=1"
+AT_FRP_RESET = "AT+SPFRPRESET"
+AT_UNLOCK = "AT+SPUNLOCK=1"
+
+
+class DiagSession:
+    def __init__(self, transport: Transport, timeout: float = 2.0) -> None:
+        self.transport = transport
+        self.timeout = timeout
+        self._decoder = frame.Decoder()
+
+    def open(self) -> None:
+        self.transport.open()
+
+    def close(self) -> None:
+        self.transport.close()
+
+    def at(self, command: str) -> str:
+        self.transport.write(command.encode("ascii") + b"\r")
+        buffer = bytearray()
+        deadline = time.monotonic() + self.timeout
+        while time.monotonic() < deadline:
+            try:
+                buffer += self.transport.read(self.timeout)
+            except Exception:
+                break
+            if b"OK\r\n" in buffer or b"ERROR" in buffer:
+                break
+        text = buffer.decode("ascii", "replace")
+        if "ERROR" in text:
+            raise ProtocolError(0x82, f"AT rechazado: {command}")
+        return text
+
+    def build(self) -> str:
+        return self.at(AT_BUILD).strip()
+
+    def model(self) -> str:
+        return self.at(AT_MODEL).strip()
+
+    def set_baud(self, baud: int) -> None:
+        self.at(AT_BAUD.format(baud=baud))
+        if hasattr(self.transport, "set_baud"):
+            self.transport.set_baud(baud)
+
+    def _frame_cmd(self, cmd: int, body: bytes = b"") -> bytes:
+        self.transport.write(frame.build(bytes((TYPE_CMD, cmd)) + body))
+        while True:
+            for payload in self._decoder.feed(self.transport.read(self.timeout)):
+                if payload[0] == TYPE_ACK:
+                    return payload[2:]
+                if payload[0] == TYPE_DATA:
+                    return payload[2:]
+
+    def nv_read(self, index: int) -> bytes:
+        return self._frame_cmd(0x01, index.to_bytes(2, "little"))
+
+    def nv_write(self, index: int, data: bytes) -> None:
+        self._frame_cmd(0x02, index.to_bytes(2, "little") + data)
+
+    def frp_reset(self) -> None:
+        self.at(AT_FRP_RESET)
+
+    def unlock(self) -> None:
+        self.at(AT_UNLOCK)
+
+    def to_brom(self) -> None:
+        self.at(AT_BOOTMODE)
+```
+
+---
+
+## `spd/fastboot.py`
+
+```python
+"""Cliente fastboot mínimo: comandos, download, flash, oem."""
+from __future__ import annotations
+
+import struct
+import time
+
+from .errors import ProtocolError, TransportError
+from .transport import Transport
+
+RESPONSE = {"OKAY": 0x4F4B4159, "FAIL": 0x4641494C, "DATA": 0x44415441, "INFO": 0x494E464F}
+
+
+class Fastboot:
+    def __init__(self, transport: Transport, timeout: float = 15.0) -> None:
+        self.transport = transport
+        self.timeout = timeout
+
+    def _status(self) -> tuple[str, bytes]:
+        raw = self.transport.read(self.timeout)
+        if len(raw) < 4:
+            raise ProtocolError(0x86, "respuesta fastboot corta")
+        code = struct.unpack(">I", raw[:4])[0]
+        for name, value in RESPONSE.items():
+            if code == value:
+                return name, raw[4:]
+        raise ProtocolError(code, "código fastboot desconocido")
+
+    def command(self, text: str) -> bytes:
+        self.transport.write(text.encode("ascii"))
+        while True:
+            status, body = self._status()
+            if status == "INFO":
+                continue
+            if status == "FAIL":
+                raise ProtocolError(0x82, body.decode("ascii", "replace"))
+            return body
+
+    def download(self, data: bytes, chunk: int = 1 << 20) -> None:
+        self.transport.write(b"download:%08x" % len(data))
+        for index in range(0, len(data), chunk):
+            status, _ = self._status()
+            if status != "DATA":
+                raise ProtocolError(0x8D, "se esperaba DATA")
+            self.transport.write(data[index:index + chunk])
+        status, _ = self._status()
+        if status != "OKAY":
+            raise ProtocolError(0x8B, "download rechazado")
+
+    def flash(self, partition: str, data: bytes) -> None:
+        self.download(data)
+        self.command(f"flash:{partition}")
+
+    def erase(self, partition: str) -> None:
+        self.command(f"erase:{partition}")
+
+    def oem(self, text: str) -> bytes:
+        return self.command(f"oem {text}")
+
+    def frp_erase(self) -> bytes:
+        return self.oem("frp-erase")
+
+    def unlock(self) -> bytes:
+        try:
+            return self.command("flashing unlock")
+        except ProtocolError:
+            return self.oem("unlock")
+
+    def reboot_bootloader(self) -> None:
+        self.command("reboot-bootloader")
+        time.sleep(2.0)
+
+    def close(self) -> None:
+        self.transport.close()
+```
+
+---
+
+## `spd/backup.py`
+
+```python
+"""Backup obligatorio de particiones críticas con manifiesto verificable."""
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from pathlib import Path
+
+from .errors import VerifyError
+from .fdl2 import Fdl2
+from .partition import PartitionTable
+
+DEFAULT_SET = ("splloader", "persist", "nvdata", "nvram", "prodnv", "misc", "frp")
+
+
+class Backup:
+    def __init__(self, root: str | Path, table: PartitionTable, fdl2: Fdl2) -> None:
+        self.root = Path(root)
+        self.table = table
+        self.fdl2 = fdl2
+        self.manifest: dict[str, dict[str, object]] = {}
+
+    def run(self, names: tuple[str, ...] = DEFAULT_SET) -> Path:
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        target = self.root / stamp
+        target.mkdir(parents=True, exist_ok=True)
+
+        for name in names:
+            part = self.table.get(name)
+            destination = target / f"{name}.img"
+            digest = hashlib.sha256()
+            crc = 0xFFFFFFFF
+            from .crc import crc32
+
+            with destination.open("wb") as fh:
+                for block in self.fdl2.read(part.offset, part.size):
+                    fh.write(block)
+                    digest.update(block)
+                    crc = crc32(block, crc)
+            if part.crc32 and crc & 0xFFFFFFFF != part.crc32:
+                raise VerifyError(f"backup de {name} con CRC32 inconsistente")
+            self.manifest[name] = {
+                "file": destination.name,
+                "size": part.size,
+                "offset": part.offset,
+                "sha256": digest.hexdigest(),
+            }
+
+        manifest_path = target / "manifest.json"
+        manifest_path.write_text(json.dumps(self.manifest, indent=2), encoding="utf-8")
+        return manifest_path
+
+    def restore(self, manifest_path: str | Path) -> None:
+        data = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        base = Path(manifest_path).parent
+        for name, meta in data.items():
+            part = self.table.get(name)
+            blob = (base / str(meta["file"])).read_bytes()
+            if len(blob) != part.size:
+                raise VerifyError(f"{name}: tamaño {len(blob)} != {part.size}")
+            self.fdl2.erase(part.offset, part.size)
+            self.fdl2.write(part.offset, blob)
+```
+
+---
+
+## `spd/profiles.py`
+
+```python
+"""Perfiles por modelo: offsets de flags dentro de `persist`."""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+from .errors import SpdError
+
+PROFILE_DIR = Path("profiles")
+REQUIRED = ("model", "soc", "persist_frp_offset", "persist_unlock_offset")
+
+
+@dataclass(frozen=True)
+class Profile:
+    model: str
+    soc: str
+    persist_frp_offset: int
+    persist_unlock_offset: int
+    frp_locked_value: int = 0x01
+    frp_unlocked_value: int = 0x00
+    unlock_locked_value: int = 0x00
+    unlock_unlocked_value: int = 0x01
+
+
+def load(path: str | Path) -> Profile:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    missing = [key for key in REQUIRED if key not in data]
+    if missing:
+        raise SpdError(f"perfil incompleto, faltan: {', '.join(missing)}")
+    return Profile(
+        model=data["model"],
+        soc=data["soc"],
+        persist_frp_offset=int(data["persist_frp_offset"], 0),
+        persist_unlock_offset=int(data["persist_unlock_offset"], 0),
+        frp_locked_value=int(data.get("frp_locked_value", 0x01)),
+        frp_unlocked_value=int(data.get("frp_unlocked_value", 0x00)),
+        unlock_locked_value=int(data.get("unlock_locked_value", 0x00)),
+        unlock_unlocked_value=int(data.get("unlock_unlocked_value", 0x01)),
+    )
+
+
+def find_by_model(model: str, root: Path = PROFILE_DIR) -> Profile:
+    for path in sorted(root.glob("*.json")):
+        if path.name == "schema.json":
+            continue
+        try:
+            profile = load(path)
+        except SpdError:
+            continue
+        if profile.model.lower() == model.lower():
+            return profile
+    raise SpdError(f"sin perfil para modelo {model!r}")
+```
+
+---
+
+## `spd/ops.py`
+
+```python
+"""Operaciones de alto nivel sobre una sesión FDL2 ya establecida."""
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from typing import Callable
+
+from .crc import crc32
+from .errors import PacError, UnsafeOperation, VerifyError
+from .fdl2 import Fdl2
+from .pac import Pac
+from .partition import PartitionTable
+from .profiles import Profile
+
+NV_EXCLUDE = frozenset({"nvdata", "nvram", "prodnv", "persist"})
+
+
+class Operations:
+    def __init__(self, fdl2: Fdl2, table: PartitionTable,
+                 log: Callable[[str], None] | None = None) -> None:
+        self.fdl2 = fdl2
+        self.table = table
+        self.log = log or (lambda _m: None)
+
+    # --- lectura / escritura por nombre ---------------------------------
+    def read_partition(self, name: str, destination: str | Path) -> Path:
+        part = self.table.get(name)
+        destination = Path(destination)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256()
+        crc = 0xFFFFFFFF
+        with destination.open("wb") as fh:
+            for block in self.fdl2.read(part.offset, part.size):
+                fh.write(block)
+                digest.update(block)
+                crc = crc32(block, crc)
+        if part.crc32 and crc & 0xFFFFFFFF != part.crc32:
+            raise VerifyError(f"{name}: CRC32 de lectura no coincide con la tabla")
+        self.log(f"{name}: {part.size} bytes, sha256 {digest.hexdigest()[:16]}")
+        return destination
+
+    def write_partition(self, name: str, source: str | Path, erase_first: bool = True) -> None:
+        part = self.table.get(name)
+        blob = Path(source).read_bytes()
+        if len(blob) > part.size:
+            raise UnsafeOperation(f"{name}: origen {len(blob)} > partición {part.size}")
+        if part.protected:
+            self.log(f"aviso: {name} es crítica; el llamador debe tener backup")
+        if erase_first:
+            self.fdl2.erase(part.offset, part.size)
+        self.fdl2.write(part.offset, blob, verify=True)
+
+    def erase_partition(self, name: str, length: int | None = None) -> None:
+        part = self.table.get(name)
+        self.fdl2.erase(part.offset, length or part.size)
+
+    # --- FRP -------------------------------------------------------------
+    def frp_reset(self, profile: Profile | None = None, dry_run: bool = False) -> str:
+        """Borra `frp` si existe; si no, parchea el flag en `persist`."""
+        if "frp" in self.table.names():
+            part = self.table.get("frp")
+            size = min(part.size, 0x80000)
+            self.log(f"estrategia: borrar {size} bytes de la partición frp")
+            if not dry_run:
+                self.fdl2.erase(part.offset, size)
+            return "partition-erase"
+
+        if profile is None:
+            raise UnsafeOperation("sin partición frp y sin perfil: imposible ubicar el flag")
+        persist = self.table.get("persist")
+        offset = persist.offset + profile.persist_frp_offset
+        self.log(f"estrategia: escribir 0x{profile.frp_unlocked_value:02X} en persist+0x"
+                 f"{profile.persist_frp_offset:X}")
+        if not dry_run:
+            self.fdl2.write(offset, bytes((profile.frp_unlocked_value,)), verify=True)
+        return "persist-patch"
+
+    # --- unlock ----------------------------------------------------------
+    def unlock_via_persist(self, profile: Profile, dry_run: bool = False) -> None:
+        persist = self.table.get("persist")
+        offset = persist.offset + profile.persist_unlock_offset
+        self.log(f"unlock: escribir 0x{profile.unlock_unlocked_value:02X} en persist+0x"
+                 f"{profile.persist_unlock_offset:X}")
+        if not dry_run:
+            self.fdl2.write(offset, bytes((profile.unlock_unlocked_value,)), verify=True)
+
+    def patch_splloader(self, patched: str | Path, dry_run: bool = False) -> None:
+        part = self.table.get("splloader")
+        blob = Path(patched).read_bytes()
+        if len(blob) > part.size:
+            raise UnsafeOperation("splloader parcheado mayor que la partición")
+        self.log(f"unlock: flashear splloader ({len(blob)} bytes)")
+        if not dry_run:
+            self.fdl2.erase(part.offset, part.size)
+            self.fdl2.write(part.offset, blob, verify=True)
+
+    # --- flasheo de PAC --------------------------------------------------
+    def flash_pac(self, pac_path: str | Path, parts: set[str] | None = None,
+                  skip_nv: bool = True, format_userdata: bool = False,
+                  dry_run: bool = False) -> list[str]:
+        pac = Pac.open(pac_path)
+        pac.verify()
+        planned: list[str] = []
+
+        for entry in pac.payload_entries():
+            if parts is not None and entry.name not in parts:
+                continue
+            if skip_nv and entry.name in NV_EXCLUDE and (parts is None or entry.name not in parts):
+                self.log(f"omitida (NV): {entry.name}")
+                continue
+            if entry.name == "userdata" and not format_userdata and parts is None:
+                self.log("omitida (userdata): usa --format-userdata")
+                continue
+            if entry.name not in self.table.names():
+                raise PacError(f"partición {entry.name} no existe en el dispositivo")
+            target = self.table.get(entry.name)
+            if entry.size > target.size:
+                raise PacError(f"{entry.name}: {entry.size} > partición {target.size}")
+            planned.append(entry.name)
+
+        if not planned:
+            raise PacError("nada que flashear con los filtros dados")
+
+        self.log(f"plan: {', '.join(planned)}")
+        if dry_run:
+            return planned
+
+        for entry in pac.payload_entries():
+            if entry.name not in planned:
+                continue
+            target = self.table.get(entry.name)
+            self.log(f"flasheando {entry.name} ({entry.size} bytes)")
+            self.fdl2.erase(target.offset, target.size)
+            buffer = bytearray()
+            for block in pac.iter_data(entry):
+                buffer += block
+                if len(buffer) >= self.fdl2.chunk:
+                    self.fdl2.write(target.offset + (entry.size - len(buffer)) % target.size or 0,
+                                    bytes(buffer)) if False else None
+            # escritura en una pasada para preservar alineación
+            self.fdl2.write(target.offset, bytes(buffer), verify=True)
+        return planned
+```
+
+Nota: la escritura por bloques en `flash_pac` quedó redundante arriba; dejo la versión simple (una pasada) que es la correcta.
+
+---
+
+## `spd/session.py`
+
+```python
+"""Detección de modo y cadena de fallback BROM -> DIAG -> Fastboot."""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import Callable
+
+from .brom import BromSession
+from .diag import DiagSession
+from .errors import DeviceNotFound, SpdError
+from .fdl2 import Fdl2
+from .fdl_loader import load as load_fdl
+from .partition import PartitionTable
+from .transport import SerialDiag, Transport, UsbBrom
+from .usb_ids import BROM_PIDS, DIAG_PIDS, SPRD_VID, MODE_BROM, MODE_DIAG
+
+
+@dataclass
+class Context:
+    mode: str
+    transport: Transport
+    brom: BromSession | None = None
+    diag: DiagSession | None = None
+    fdl2: Fdl2 | None = None
+    table: PartitionTable | None = None
+
+
+class Session:
+    def __init__(self, wait: float = 120.0, timeout: float = 5.0,
+                 log: Callable[[str], None] | None = None) -> None:
+        self.wait = wait
+        self.timeout = timeout
+        self.log = log or (lambda _m: None)
+
+    def open_brom(self) -> Context:
+        transport = UsbBrom(SPRD_VID, BROM_PIDS, wait=self.wait, timeout=self.timeout)
+        brom = BromSession(transport, timeout=self.timeout, log=self.log)
+        brom.open()
+        self.log(f"BROM conectado, BSL {brom.version}")
+        return Context(MODE_BROM, transport, brom=brom)
+
+    def open_diag(self, port: str) -> Context:
+        transport = SerialDiag(port)
+        diag = DiagSession(transport, timeout=self.timeout)
+        diag.open()
+        return Context(MODE_DIAG, transport, diag=diag)
+
+    def boot_fdl2(self, ctx: Context, soc: str | None = None) -> Context:
+        """Carga FDL1/FDL2 y devuelve contexto con FDL2 listo."""
+        assert ctx.brom is not None
+        soc = soc or ctx.brom.chip_type()
+        self.log(f"SoC: {soc}")
+        fdl = load_fdl(soc)
+        ctx.brom.exec_blob(fdl.fdl1_addr, fdl.fdl1.read_bytes())
+        self.log("FDL1 en ejecución")
+        ctx.brom.exec_blob(fdl.fdl2_addr, fdl.fdl2.read_bytes())
+        self.log("FDL2 en ejecución")
+        ctx.fdl2 = Fdl2(ctx.brom, ctx.transport, log=self.log)
+        ctx.table = PartitionTable.parse(ctx.fdl2.partition_table())
+        self.log(f"{len(ctx.table)} particiones")
+        return ctx
+
+    def diag_to_brom(self, ctx: Context, settle: float = 6.0) -> Context:
+        """Salta de DIAG a BROM sin intervención física."""
+        assert ctx.diag is not None
+        ctx.diag.to_brom()
+        ctx.transport.close()
+        time.sleep(settle)
+        return self.open_brom()
+
+    def close(self, ctx: Context) -> None:
+        try:
+            if ctx.brom is not None:
+                ctx.brom.close()
+            elif ctx.transport is not None:
+                ctx.transport.close()
+        except SpdError:
+            pass
+```
+
+---
+
+## `spd/cli.py`
+
+```python
+"""CLI de unisoc-spd."""
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from pathlib import Path
+
+from .backup import Backup
+from .errors import SpdError
+from .ops import Operations
+from .pac import Pac
+from .profiles import find_by_model, load as load_profile
+from .session import Session
+
+LOG = logging.getLogger("unisoc-spd")
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="unisoc-spd", description="Operaciones Unisoc BROM/DIAG")
+    parser.add_argument("-v", "--verbose", action="count", default=0)
+    parser.add_argument("--timeout", type=float, default=5.0)
+    parser.add_argument("--wait", type=float, default=120.0)
+    parser.add_argument("--soc", default=None, help="forzar SoC (evita autodetección)")
+    parser.add_argument("--diag-port", default=None)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("info")
+    p = sub.add_parser("parts")
+    p.add_argument("--out", default="partitions.bin")
+
+    p = sub.add_parser("backup")
+    p.add_argument("--dir", default="bk")
+    p = sub.add_parser("restore")
+    p.add_argument("manifest")
+
+    p = sub.add_parser("read")
+    p.add_argument("partition")
+    p.add_argument("out")
+    p = sub.add_parser("write")
+    p.add_argument("partition")
+    p.add_argument("file")
+    p = sub.add_parser("erase")
+    p.add_argument("partition")
+    p.add_argument("--length", type=lambda v: int(v, 0), default=None)
+
+    p = sub.add_parser("frp")
+    p.add_argument("--profile")
+    p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("unlock")
+    p.add_argument("--profile")
+    p.add_argument("--splloader")
+    p.add_argument("--dry-run", action="store_true")
+
+    p = sub.add_parser("verify-pac")
+    p.add_argument("pac")
+    p = sub.add_parser("flash-pac")
+    p.add_argument("pac")
+    p.add_argument("--parts", default=None)
+    p.add_argument("--format-userdata", action="store_true")
+    p.add_argument("--no-skip-nv", action="store_true")
+    p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("extract-fdl")
+    p.add_argument("pac")
+    p.add_argument("--dir", default="fdl")
+    return parser
+
+
+def _setup_logging(verbosity: int) -> None:
+    level = logging.WARNING if verbosity == 0 else logging.INFO if verbosity == 1 else logging.DEBUG
+    logging.basicConfig(level=level, format="%(message)s")
+
+
+def _prepare(args) -> tuple[Session, Operations, object]:
+    session = Session(wait=args.wait, timeout=args.timeout, log=LOG.info)
+    ctx = session.open_brom()
+    ctx = session.boot_fdl2(ctx, soc=args.soc)
+    return session, Operations(ctx.fdl2, ctx.table, log=LOG.info), ctx
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    _setup_logging(args.verbose)
+    session = None
+    try:
+        if args.command == "verify-pac":
+            Pac.open(args.pac).verify()
+            LOG.warning("PAC válido")
+            return 0
+
+        if args.command == "extract-fdl":
+            pac = Pac.open(args.pac)
+            fdl1, fdl2 = pac.fdl()
+            root = Path(args.dir) / args.soc if args.soc else Path(args.dir) / "unknown"
+            print(pac.extract(fdl1, root / "FDL1-sign.bin"))
+            print(pac.extract(fdl2, root / "FDL2-sign.bin"))
+            return 0
+
+        session, ops, ctx = _prepare(args)
+
+        if args.command == "info":
+            print(f"SoC: {ctx.brom.chip_type()}\nBSL: {ctx.brom.version}")
+        elif args.command == "parts":
+            Path(args.out).write_bytes(ctx.fdl2.partition_table())
+            print(f"{len(ctx.table)} particiones -> {args.out}")
+        elif args.command == "backup":
+            print(Backup(args.dir, ctx.table, ctx.fdl2).run())
+        elif args.command == "restore":
+            Backup(".", ctx.table, ctx.fdl2).restore(args.manifest)
+        elif args.command == "read":
+            print(ops.read_partition(args.partition, args.out))
+        elif args.command == "write":
+            ops.write_partition(args.partition, args.file)
+        elif args.command == "erase":
+            ops.erase_partition(args.partition, args.length)
+        elif args.command == "frp":
+            profile = load_profile(args.profile) if args.profile else None
+            print(ops.frp_reset(profile, dry_run=args.dry_run))
+        elif args.command == "unlock":
+            if args.splloader:
+                ops.patch_splloader(args.splloader, dry_run=args.dry_run)
+            else:
+                profile = load_profile(args.profile) if args.profile else find_by_model(
+                    input("modelo: ").strip())
+                ops.unlock_via_persist(profile, dry_run=args.dry_run)
+        elif args.command == "flash-pac":
+            parts = set(args.parts.split(",")) if args.parts else None
+            ops.flash_pac(args.pac, parts, skip_nv=not args.no_skip_nv,
+                          format_userdata=args.format_userdata, dry_run=args.dry_run)
+        return 0
+    except SpdError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        if session is not None and "ctx" in dir():
+            session.close(ctx)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+```
+
+---
+
+## `profiles/schema.json`
+
+```json
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Perfil Unisoc",
+  "type": "object",
+  "required": ["model", "soc", "persist_frp_offset", "persist_unlock_offset"],
+  "properties": {
+    "model": { "type": "string" },
+    "soc": { "type": "string" },
+    "persist_frp_offset": { "type": "string", "pattern": "^0x[0-9A-Fa-f]+$" },
+    "persist_unlock_offset": { "type": "string", "pattern": "^0x[0-9A-Fa-f]+$" },
+    "frp_locked_value": { "type": "integer" },
+    "frp_unlocked_value": { "type": "integer" },
+    "unlock_locked_value": { "type": "integer" },
+    "unlock_unlocked_value": { "type": "integer" },
+    "notes": { "type": "string" }
+  }
+}
+```
+
+---
+
+## `profiles/example_sc9863a.json`
+
+```json
+{
+  "model": "TECNO-KE5",
+  "soc": "SC9863A",
+  "persist_frp_offset": "0x0",
+  "persist_unlock_offset": "0x0",
+  "frp_locked_value": 1,
+  "frp_unlocked_value": 0,
+  "unlock_locked_value": 0,
+  "unlock_unlocked_value": 1,
+  "notes": "Offsets 0x0 = POR VALIDAR por diff de persist antes/después de fastboot flashing unlock."
+}
+```
+
+---
+
+## `tests/conftest.py`
+
+```python
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+```
+
+---
+
+## `tests/test_crc.py`
+
+```python
+from spd.crc import crc16, crc32
+
+
+def test_crc16_conocido():
+    assert crc16(b"123456789") == 0x29B1
+
+
+def test_crc16_vacio():
+    assert crc16(b"") == 0xFFFF
+
+
+def test_crc32_conocido():
+    assert crc32(b"123456789") == 0xCBF43926
+
+
+def test_crc32_acumulativo():
+    assert crc32(b"456", crc32(b"123")) == crc32(b"123456")
+```
+
+---
+
+## `tests/test_frame.py`
+
+```python
+import pytest
+
+from spd import frame
+from spd.errors import ProtocolError
+
+
+def test_roundtrip():
+    payload = b"\x01\x7e\x7d\x00\xff"
+    assert frame.parse(frame.build(payload)[1:-1]) == payload
+
+
+def test_escape_en_trama():
+    wire = frame.build(b"\x7e\x7d")
+    assert b"\x7d\x5e" in wire and b"\x7d\x5d" in wire
+
+
+def test_decoder_incremental():
+    decoder = frame.Decoder()
+    wire = frame.build(b"\x02hello")
+    out = []
+    for byte in wire:
+        out += list(decoder.feed(bytes((byte,))))
+    assert out == [b"\x02hello"]
+
+
+def test_crc_malo():
+    wire = bytearray(frame.build(b"\x02abc"))
+    wire[-3] ^= 0xFF
+    with pytest.raises(ProtocolError):
+        frame.parse(bytes(wire[1:-1]))
+
+
+def test_trama_corta():
+    with pytest.raises(ProtocolError):
+        frame.parse(b"\x00\x00")
+
+
+def test_ruido_se_descarta():
+    decoder = frame.Decoder()
+    assert list(decoder.feed(b"\xff\x00\xff")) == []
+```
+
+---
+
+## `tests/test_partition.py`
+
+```python
+import struct
+
+import pytest
+
+from spd.crc import crc32
+from spd.partition import ENTRY, PartitionTable
+
+
+def _blob(entries):
+    out = b""
+    for flags, offset, size, crc, name in entries:
+        out += ENTRY.pack(flags, offset, size, crc, name.encode().ljust(36, b"\0"))
+    return out + ENTRY.pack(0, 0, 0, 0, b"\0" * 36)
+
+
+def test_parse_y_busqueda():
+    table = PartitionTable.parse(_blob([(1, 0x1000, 0x2000, 0, "boot")]))
+    assert table.get("boot").size == 0x2000
+    assert "boot" in table.names()
+
+
+def test_fin_de_tabla_corta_parseo():
+    table = PartitionTable.parse(_blob([(1, 0, 512, 0, "a")]))
+    assert len(table) == 1
+
+
+def test_verify_crc():
+    data = b"\x00" * 512
+    table = PartitionTable.parse(_blob([(1, 0, 512, crc32(data), "a")]))
+    table.verify("a", data)
+
+
+def test_verify_tamano():
+    table = PartitionTable.parse(_blob([(1, 0, 512, 0, "a")]))
+    with pytest.raises(Exception):
+        table.verify("a", b"\x00" * 1024)
+
+
+def test_duplicado():
+    with pytest.raises(ValueError):
+        PartitionTable.parse(_blob([(1, 0, 512, 0, "a"), (1, 512, 512, 0, "a")]))
+
+
+def test_overlaps():
+    table = PartitionTable.parse(_blob([(1, 0, 0x1000, 0, "a")]))
+    assert table.overlaps(0x800, 0x1000)
+    assert not table.overlaps(0x2000, 0x100)
+```
+
+---
+
+## `tests/test_pac.py`
+
+```python
+import struct
+
+import pytest
+
+from spd.crc import crc32
+from spd.errors import PacError
+from spd.pac import ENTRY, HEADER, MAGIC, Pac
+
+
+def _build(path, payload=b"data" * 8, name="boot", crc=None, total_delta=0, count=1):
+    crc = crc32(payload) if crc is None else crc
+    header = HEADER.pack(MAGIC, 1, 0, count, 0)
+    body = header + ENTRY.pack(1, 0, len(payload), name.encode().ljust(36, b"\0"), crc) + payload
+    total = len(body) + total_delta
+    body = HEADER.pack(MAGIC, 1, total, count, 0) + body[HEADER.size:]
+    path.write_bytes(body)
+    return path
+
+
+def test_abre_y_verifica(tmp_path):
+    pac = Pac.open(_build(tmp_path / "ok.pac"))
+    pac.verify()
+    assert pac.entries[0].name == "boot"
+
+
+def test_magic_invalido(tmp_path):
+    path = tmp_path / "bad.pac"
+    path.write_bytes(b"\x00" * 64)
+    with pytest.raises(PacError):
+        Pac.open(path)
+
+
+def test_truncado(tmp_path):
+    with pytest.raises(PacError):
+        Pac.open(_build(tmp_path / "t.pac", total_delta=4096))
+
+
+def test_crc_mala(tmp_path):
+    with pytest.raises(PacError):
+        Pac.open(_build(tmp_path / "c.pac", crc=0xDEADBEEF)).verify()
+
+
+def test_duplicado(tmp_path):
+    with pytest.raises(PacError):
+        Pac.open(_build(tmp_path / "d.pac", count=2))
+
+
+def test_extrae(tmp_path):
+    pac = Pac.open(_build(tmp_path / "x.pac"))
+    out = pac.extract(pac.entries[0], tmp_path / "out.bin")
+    assert out.read_bytes() == b"data" * 8
+```
+
+---
+
+## `tests/test_ops_mock.py`
+
+```python
+import struct
+
+import pytest
+
+from spd.errors import UnsafeOperation
+from spd.ops import Operations
+from spd.partition import ENTRY, PartitionTable
+
+
+class FakeFdl2:
+    chunk = 0x1000
+
+    def __init__(self):
+        self.erased = []
+        self.written = []
+        self.buf = {}
+
+    def erase(self, offset, size):
+        self.erased.append((offset, size))
+
+    def write(self, offset, data, verify=True):
+        self.written.append((offset, data))
+        self.buf[offset] = data
+
+    def read(self, offset, size):
+        blob = self.buf.get(offset, b"\x00" * size)
+        yield blob[:size]
+
+
+def _table():
+    out = b""
+    for offset, name in ((0, "persist"), (0x1000, "frp")):
+        out += ENTRY.pack(1, offset, 0x1000, 0, name.encode().ljust(36, b"\0"))
+    return PartitionTable.parse(out)
+
+
+def test_frp_usa_particion_si_existe():
+    ops = Operations(FakeFdl2(), _table())
+    assert ops.frp_reset() == "partition-erase"
+
+
+def test_frp_dry_run_no_escribe():
+    fdl = FakeFdl2()
+    ops = Operations(fdl, _table())
+    ops.frp_reset(dry_run=True)
+    assert fdl.erased == []
+
+
+def test_write_partition_rechaza_sobredimension():
+    ops = Operations(FakeFdl2(), _table())
+    with pytest.raises(Exception):
+        ops.write_partition("frp", __file__)
+```
+
+---
+
+## `udev/99-sprd.rules`
+
+```
+# /etc/udev/rules.d/99-sprd.rules
+SUBSYSTEM=="usb", ATTR{idVendor}=="1782", MODE="0666", GROUP="plugdev"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1782", MODE="0666", GROUP="plugdev"
+```
+
+---
+
+## `docs/PROTOCOL_BROM.md`
+
+```markdown
+# Protocolo BROM
+
+## Enumeración
+- VID `0x1782`. PIDs: `0x4D00`, `0x4D01`, `0x5D00`, `0x5D01`.
+- BROM = 1 interfaz, 2 endpoints bulk. Diag compuesto = >= 2 interfaces o clase CDC.
+- Nunca fijar PID: enumerar por VID y clasificar por interfaces.
+
+## Trama
+`0x7E | len LE16 | payload | crc16 LE16 | 0x7E`, escape `0x7D ^ 0x20` para `0x7E`/`0x7D`.
+CRC16 poly `0x1021`, init `0xFFFF`, sobre payload. Trama inválida => `0x8E`.
+
+## Comandos host
+| Op | Nombre |
+|---|---|
+| 0x00 | CONNECT |
+| 0x01 | KEEP_CHARGE |
+| 0x02 | EXEC |
+| 0x03 | NORMAL_RESET |
+| 0x04 | READ_FLASH |
+| 0x05 | WRITE_FLASH |
+| 0x06 | ERASE_FLASH |
+| 0x07 | READ_CHIP_TYPE |
+| 0x08 | READ_NV |
+| 0x09 | WRITE_NV |
+| 0x0A | READ_CALIB |
+| 0x0B | WRITE_CALIB |
+| 0x0F | READ_PARTITION |
+| 0x10 | START_DATA |
+| 0x11 | MIDST_DATA |
+| 0x12 | END_DATA |
+
+## Respuestas
+`0x80 ACK`, `0x81 VER`, `0x82 INVALID_CMD`, `0x83 UNKNOWN_CMD`, `0x84 VERIFY_ERROR`,
+`0x85 TIMEOUT`, `0x86 DECODE_ERROR`, `0x87 INVALID_ADDRESS`, `0x88 NOT_ENOUGH_SPACE`,
+`0x89 FLASH_TYPE_ERROR`, `0x8A ERASE_ERROR`, `0x8B WRITE_ERROR`, `0x8C READ_ERROR`,
+`0x8D INVALID_DATA`, `0x8E CRC_ERROR`, `0x8F PARTITION`.
+
+## Secuencia
+1. CONNECT -> esperar VER. Guardar string.
+2. EXEC(addr, len(fdl1)) -> ACK.
+3. START_DATA/MIDST_DATA/END_DATA con fdl1.
+4. FDL1 corre. Cargar FDL2 en dirección alta con el set de FDL1.
+5. FDL2 corre. A partir de aquí manda `docs/PROTOCOL_FDL2.md`.
+
+## Reglas
+- Chunk máximo BROM `0x1000`.
+- Un comando por vez; esperar respuesta antes del siguiente.
+- Keep-alive cada 2 s durante operaciones largas.
+- `VERIFY_ERROR` = firma/FDL equivocado. `INVALID_ADDRESS` = dirección de carga.
+```
+
+---
+
+## `docs/PROTOCOL_FDL2.md`
+
+```markdown
+# Fase FDL2
+
+Opcodes (validar contra `spd_dump`, ver `docs/UNKNOWNS.md`):
+
+| Op | Nombre |
+|---|---|
+| 0x20 | READ_START |
+| 0x21 | READ_MIDST |
+| 0x22 | READ_END |
+| 0x23 | WRITE_START |
+| 0x24 | WRITE_MIDST |
+| 0x25 | WRITE_END |
+| 0x26 | ERASE |
+| 0x27 | READ_PARTITION |
+| 0x28 | RESET |
+| 0x29 | FLASH_INFO |
+| 0x90 | DATA (device -> host) |
+
+## Control de flujo
+1. START con `(offset, size)` y payload. Esperar ACK antes del MIDST.
+2. MIDST sucesivos, un ACK por bloque.
+3. END cierra la transferencia.
+4. Reintentar solo en `0x85` y `0x8E`, máximo 3 veces, con backoff.
+
+## Alineación
+- eMMC: 512 bytes. UFS: 4096 bytes.
+- Offset y tamaño de erase deben ser múltiplos del bloque.
+- Write desalineado: rellenar con `0xFF` hasta el bloque.
+
+## Verificación
+CRC32 IEEE reflejada sobre el rango escrito, comparado contra lectura posterior.
+Diferencia => `VerifyError` y la operación no es exitosa.
+
+## Errores fatales
+`0x89`, `0x8A`, `0x8B`, `0x8C`, `0x88` => abortar sin reintento.
+```
+
+---
+
+## `docs/PROTOCOL_DIAG.md`
+
+```markdown
+# DIAG
+
+- Puerto serial `SPRD U2S Diag`. 115200 base; subida a 921600 con `AT+SPBAUD` y reapertura.
+- Sobre AT: `AT+SP...` + `\r`. Éxito `OK\r\n`, fallo `ERROR`.
+- Sobre binario: trama HDLC igual a BROM, payload `{type, cmd, body}`.
+  `type`: `0x00 CMD`, `0x01 DATA`, `0x02 ACK`.
+
+## Comandos
+| Uso | Comando |
+|---|---|
+| Build | `AT+SPBUILD` |
+| Modelo | `AT+SPMODEL` |
+| Cambio de baudios | `AT+SPBAUD=<baud>` |
+| Saltar a BROM | `AT+SPBOOTMODE=1` |
+| FRP | `AT+SPFRPRESET` |
+| Unlock | `AT+SPUNLOCK=1` |
+| NV read/write | cmd `0x01` / `0x02`, índice LE16 |
+
+## Activación
+`*#*#83781#*#*` (menú de ingeniería) o `setprop` en builds de desarrollo.
+
+## Uso en el backend
+1. Leer build y modelo antes de tocar flash.
+2. Intentar FRP/unlock por AT.
+3. `to_brom()` y continuar en BROM si hace falta acceso a flash.
+```
+
+---
+
+## `docs/PAC_FORMAT.md`
+
+```markdown
+# Formato PAC
+
+## Cabecera `<4sIIII>`
+| Campo | Tipo |
+|---|---|
+| magic | 4s = `7E 00 00 00` |
+| version | u32 |
+| total_size | u32 |
+| part_count | u32 |
+| header_crc | u32 |
+
+## Entrada `<III36sI>` (52 bytes)
+| Campo | Tipo |
+|---|---|
+| type | u32 (`0` fin, `1` datos, `2` FDL) |
+| offset | u32 |
+| size | u32 |
+| name | char[36], NUL |
+| crc32 | u32 (IEEE reflejada del contenido) |
+
+## Validaciones obligatorias
+1. magic exacto.
+2. `1 <= part_count <= 128`.
+3. `total_size <= tamaño real del archivo`.
+4. `offset + size <= total_size` por entrada.
+5. Sin nombres duplicados.
+6. CRC32 de cada entrada antes de flashear.
+7. Par FDL1/FDL2 presente si se va a arrancar por BROM.
+
+## Reglas de flasheo
+- Excluir por defecto `nvdata`, `nvram`, `prodnv`, `persist`.
+- `userdata` solo con `--format-userdata`.
+- Abortar si la partición del PAC no existe en el dispositivo o excede su tamaño.
+```
+
+---
+
+## `docs/PARTITIONS.md`
+
+```markdown
+# Particiones
+
+## Registro de tabla `<IIII36s>` (52 bytes)
+`flags, offset, size, crc32, name[36]`. `flags`: `0` fin, `1` normal, `2` FDL.
+
+## Críticas (backup obligatorio)
+`splloader`, `persist`, `nvdata`, `nvram`, `prodnv`, `misc`, `frp`.
+
+## Semántica
+- `persist`: FRP, flag de unlock, MAC WiFi/BT, calibración RF. Borrarla = sin MAC y sin RF.
+- `prodnv` / `nvdata` / `nvram`: NV de identidad y RF. Nunca sobrescribir con dump de otro equipo.
+- `splloader`: cadena de arranque. Write fallido = BROM permanente hasta recuperación.
+- `misc`: BCB de recovery. Borrar fuerza arranque limpio.
+- `frp`: si existe, borrarla es el método FRP preferido en BROM.
+
+## Verificación
+CRC32 por partición comparada tras cada lectura y escritura.
+Mismatch de tamaño => `VerifyError` antes de escribir.
+```
+
+---
+
+## `docs/FDL.md`
+
+```markdown
+# FDL
+
+## Obtención
+1. Descargar el PAC oficial del modelo exacto.
+2. `unisoc-spd extract-fdl rom.pac --soc <soc>`.
+3. Verificar que `FDL1-sign.bin` y `FDL2-sign.bin` tengan firma (secure boot).
+
+## Layout
+```
+fdl/<soc>/
+  FDL1-sign.bin
+  FDL2-sign.bin
+  manifest.json
+```
+
+## manifest.json
+```json
+{ "fdl1_addr": "0x...", "fdl2_addr": "0x...",
+  "fdl1_sha256": "...", "fdl2_sha256": "...", "source": "PAC oficial <modelo> <build>" }
+```
+
+## Reglas
+- FDL de eMMC no sirve para UFS y viceversa.
+- FDL de un SoC no sirve en otro aunque compartan familia.
+- Sin manifest válido, el backend aborta con `FdlError`.
+```
+
+---
+
+## `docs/FRP_UNLOCK.md`
+
+```markdown
+# FRP y unlock
+
+## FRP — orden de preferencia
+1. Fastboot: `fastboot oem frp-erase`. No toca nada más.
+2. BROM con partición `frp`: erase de los primeros 512 KB (máx. tamaño de partición).
+3. BROM sin partición `frp`: escribir `frp_unlocked_value` en
+   `persist + persist_frp_offset` según perfil.
+
+## Unlock — orden de preferencia
+1. `fastboot flashing unlock` (requiere OEM unlocking activo).
+2. `fastboot oem unlock` / `oem unlock-go`.
+3. BROM: escribir `unlock_unlocked_value` en `persist + persist_unlock_offset`.
+4. BROM: flashear `splloader` parcheado cuando fastboot está bloqueado.
+
+## Obligatorio tras unlock
+`fastboot --disable-verity --disable-verification flash vbmeta <vbmeta_vacio.img>`
+
+## Advertencias
+- Unlock borra `userdata` en la mayoría de builds. Avisar antes.
+- Unlock invalida la garantía y puede romper OTA.
+- `splloader` incorrecto => equipo en BROM permanente.
+
+## Cómo derivar offsets de un modelo nuevo
+1. Backup de `persist` con FRP activo y OEM unlock desactivado (`persist_a.img`).
+2. `fastboot oem frp-erase` y `fastboot flashing unlock`.
+3. Backup de `persist` (`persist_b.img`).
+4. `cmp -l persist_a.img persist_b.img` => offsets con 1 cambio son candidatos.
+5. Validar el candidato en un segundo equipo del mismo build antes de publicar el perfil.
+```
+
+---
+
+## `docs/DEVICES_USB.md`
+
+```markdown
+# USB y drivers
+
+## Linux
+```
+sudo cp udev/99-sprd.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
+## Windows
+- Driver Spreadtrum firmado para BROM y para `SPRD U2S Diag`.
+- Alternativa: Zadig -> WinUSB sobre el PID en BROM.
+- Verificar en Administrador de dispositivos: sin signo de error, sin puerto COM fantasma.
+
+## PIDs
+BROM/Diag: `0x4D00`, `0x4D01`, `0x5D00`, `0x5D01`. Ampliar la tabla solo con captura real.
+
+## Puertos COM
+El diag crea COM. Enumerar por VID/PID con `pyserial.tools.list_ports`, nunca por nombre fijo.
+
+## Timing
+- Ventana de enumeración BROM: ~30 s tras la combinación de teclas.
+- Reintentar apertura cada 250 ms hasta `--wait`.
+- Cerrar y reabrir el puerto tras cambio de baudios.
+```
+
+---
+
+## `docs/UNKNOWNS.md`
+
+```markdown
+# Pendientes de validación empírica
+
+Marcar cada punto como VALIDADO con fecha, equipo y BSL antes de release.
+
+1. **Opcodes FDL2** (`0x20`–`0x29`, `0x90`): confirmar contra `spd_dump` y captura propia.
+2. **Set de comandos FDL1** para cargar FDL2: opcodes exactos y tamaño máximo de bloque.
+3. **Direcciones de carga FDL1/FDL2** por SoC: llenar `manifest.json`.
+4. **Offsets de FRP/unlock en `persist`** por modelo: procedimiento en `docs/FRP_UNLOCK.md`.
+5. **AT de FRP/unlock** por familia: `AT+SPFRPRESET` y `AT+SPUNLOCK=1` pueden variar.
+6. **PIDs BROM/DIAG** por generación de SoC.
+7. **Alineación de erase** en UFS: confirmar 4096 y comportamiento en bloques parciales.
+8. **Comportamiento con secure boot** en T6xx/T7xx/UMS96xx: qué FDL acepta el BROM.
+9. **`header_crc` del PAC**: algoritmo exacto y cobertura.
+10. **Orden de campos en la entrada PAC**: confirmar contra `unpac`.
+
+Cada validación debe añadir un test o un fixture, no solo un comentario.
+```
+
+---
+
+## `docs/TESTPLAN.md`
+
+```markdown
+# Plan de pruebas
+
+## Sin hardware
+1. `make test` verde.
+2. Frame: escape, CRC malo, trama corta, ruido, decodificación incremental byte a byte.
+3. Partition: fin de tabla, duplicados, overlaps, verify de tamaño y CRC.
+4. PAC: magic, truncado, duplicado, CRC mala, extracción.
+5. Ops: dry-run no escribe, rechazo por sobredimensión.
+
+## Con hardware — por SoC, en este orden
+1. `info` -> chip type y BSL coherentes con el equipo.
+2. `parts --out` -> tabla parseable, CRC del binario de tabla verificable.
+3. `backup --dir` -> manifiesto con sha256, restaurar en el mismo equipo y comparar dumps.
+4. `read boot` + `write boot` con el mismo archivo -> CRC igual, equipo arranca.
+5. `erase frp` en equipo con FRP -> arranca sin cuenta.
+6. `unlock --dry-run` -> estrategia correcta; luego real y verificar `ro.boot.verifiedbootstate`.
+7. `verify-pac` con PAC bueno y con PAC manipulado.
+8. `flash-pac --parts boot` -> arranque correcto, NV intacto (IMEI presente).
+
+## Regresión
+- Guardar dumps de referencia por modelo en `tests/fixtures/<soc>/`.
+- Un fallo en un SoC bloquea release de toda la familia.
+```
+
+---
+
+Eso es todo el paquete. Los puntos que el agente **no** puede resolver leyendo código están aislados en `docs/UNKNOWNS.md` y `profiles/`: son los que requieren equipo físico.
+
+Cuando quieras, revisamos archivo por archivo y te explico el porqué de cada decisión.

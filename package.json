@@ -1,0 +1,16 @@
+{
+  "name": "soc-forge-portable",
+  "version": "3.0.1",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "postinstall": "node node_modules/electron/install.js",
+    "build:portable": "node tools/build-portable.mjs"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "devDependencies": {
+    "electron": "45.7.0"
+  }
+}

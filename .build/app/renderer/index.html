@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; connect-src 'none'" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SoC-Forge v3.0.1.0</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <header id="titlebar" class="titlebar">
+      <div class="brand-block">
+        <div class="brand-name">SoC-Forge</div>
+        <div class="brand-subtitle">MTK · UNISOC · QUALCOMM</div>
+      </div>
+      <div class="brand-version">v3.0.1.0</div>
+      <div class="titlebar-spacer"></div>
+      <button class="about-button driver-button" type="button" data-act="install-drivers" title="Install the bundled MediaTek USB drivers: the SP driver (VCOM + ADB), the Penumbra WinUSB pack antumbra flashes through, then the BROM port package. Windows asks for administrator approval once.">
+        <span class="icon" data-icon="usb"></span>
+        <span>Drivers</span>
+      </button>
+      <button class="about-button" type="button" data-act="about-open" title="About SoC-Forge">
+        <span class="icon" data-icon="info"></span>
+        <span>About</span>
+      </button>
+      <div class="window-controls">
+        <button class="window-button" type="button" data-act="win-min" title="Minimize" aria-label="Minimize"><span class="icon" data-icon="minimize"></span></button>
+        <button class="window-button" type="button" data-act="win-max" title="Maximize" aria-label="Maximize"><span class="icon" data-icon="maximize"></span></button>
+        <button class="window-button window-close" type="button" data-act="win-close" title="Close" aria-label="Close"><span class="icon" data-icon="close"></span></button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <section class="panel left-panel" aria-label="Device information and operation log">
+        <div class="panel-head left-head">
+          <span class="panel-icon" data-icon="cpu"></span>
+          <h1>Device Information</h1>
+          <button id="deviceDetailsToggle" class="details-toggle" type="button" data-act="toggle-device-details" aria-expanded="false" title="Show every device field">All details</button>
+          <span id="connectionChip" class="connection-chip state-idle">NOT CONNECTED</span>
+        </div>
+
+        <div id="deviceGrid" class="device-grid"></div>
+
+        <div class="log-toolbar">
+          <span class="log-title"><span class="panel-icon" data-icon="terminal"></span>LOG</span>
+          <span id="logMeta" class="log-meta">0 lines · auto-scroll</span>
+          <button class="log-button" type="button" data-act="log-copy" title="Copy the full execution log to the clipboard">Copy</button>
+          <button class="log-button" type="button" data-act="log-save" title="Save the full execution log as a text file">Save</button>
+          <button class="log-button" type="button" data-act="log-clear" title="Clear the execution log">Clear</button>
+        </div>
+
+        <div class="terminal-shell">
+          <div id="terminal" class="terminal" role="log" aria-live="polite"></div>
+        </div>
+
+        <div class="progress-block">
+          <div class="progress-head">
+            <span id="progressLabel">Ready</span>
+            <span id="progressPercent" class="progress-percent">—</span>
+          </div>
+          <div class="progress-row">
+            <div class="progress-track" role="progressbar" aria-label="Operation progress" aria-valuemin="0" aria-valuemax="100">
+              <div id="progressBar" class="progress-bar"></div>
+            </div>
+            <button id="stopButton" class="stop-button" type="button" data-act="stop" disabled title="Stop the running operation">STOP</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="right-panel" aria-label="Device servicing workspace">
+        <div class="config-row">
+          <section class="panel connection-panel" aria-label="Connection and Download Agent files">
+            <div class="panel-head compact-head">
+              <span class="panel-icon" data-icon="usb"></span>
+              <h2>Connection</h2>
+              <span id="portState" class="mini-state">IDLE</span>
+            </div>
+            <div class="form-row">
+              <label for="portSelect">Port :</label>
+              <div class="select-wrap">
+                <select id="portSelect" aria-label="COM or USB port"></select>
+              </div>
+              <button class="icon-button" type="button" data-act="refresh-ports" title="Scan COM ports and verify the DA connection" aria-label="Scan ports and verify connection"><span class="icon" data-icon="refresh"></span></button>
+            </div>
+            <div class="form-row">
+              <label for="daSelect">DA :</label>
+              <div class="select-wrap">
+                <select id="daSelect" aria-label="Download Agent"></select>
+              </div>
+              <button class="icon-button" type="button" data-act="browse-da" title="Select a custom Download Agent" aria-label="Browse DA"><span class="icon" data-icon="folder"></span></button>
+              <button class="icon-button" type="button" data-act="clear-da" title="Use the backend default Download Agent" aria-label="Clear DA"><span class="icon" data-icon="x"></span></button>
+            </div>
+            <div class="form-row">
+              <label for="authSelect">Auth :</label>
+              <div class="select-wrap">
+                <select id="authSelect" aria-label="Optional authentication file"></select>
+              </div>
+              <button class="icon-button" type="button" data-act="browse-auth" title="Select an optional .auth file" aria-label="Browse auth"><span class="icon" data-icon="folder"></span></button>
+              <button class="icon-button" type="button" data-act="clear-auth" title="Clear auth file" aria-label="Clear auth"><span class="icon" data-icon="x"></span></button>
+            </div>
+          </section>
+
+          <section class="panel files-panel" aria-label="MediaTek scatter file">
+            <div class="panel-head compact-head">
+              <span class="panel-icon" data-icon="layers"></span>
+              <h2>Scatter &amp; Preloader</h2>
+              <span id="scatterState" class="mini-state">NONE</span>
+            </div>
+            <div class="form-row primary-row">
+              <label for="scatterSelect">Scatter :</label>
+              <div class="select-wrap">
+                <select id="scatterSelect" aria-label="MediaTek scatter file"></select>
+              </div>
+              <button class="icon-button" type="button" data-act="browse-scatter" title="Select a MediaTek scatter .txt or compatible .xml file" aria-label="Browse scatter"><span class="icon" data-icon="folder"></span></button>
+              <button class="icon-button" type="button" data-act="clear-scatter" title="Clear scatter" aria-label="Clear scatter"><span class="icon" data-icon="x"></span></button>
+            </div>
+            <div class="form-row">
+              <label for="preloaderSelect">Preloader :</label>
+              <div class="select-wrap">
+                <select id="preloaderSelect" aria-label="Optional preloader for the BROM handshake"></select>
+              </div>
+              <button class="icon-button" type="button" data-act="browse-preloader" title="Select an optional preloader for the BROM handshake" aria-label="Browse preloader"><span class="icon" data-icon="folder"></span></button>
+              <button class="icon-button" type="button" data-act="clear-preloader" title="Clear preloader" aria-label="Clear preloader"><span class="icon" data-icon="x"></span></button>
+            </div>
+            <div class="form-row">
+              <span class="row-label">Flash :</span>
+              <div class="method-inline fair-modes" id="flashMethods" role="group" aria-label="Flash method">
+                <button class="mode-button" type="button" data-act="flash-mode" data-mode="download" title="Flash every valid firmware image once. Preloader and userdata stay excluded.">Download only</button>
+                <button class="mode-button" type="button" data-act="flash-mode" data-mode="upgrade" title="Whole-firmware upgrade (TMT Pro style): preloader, userdata and every valid image write from the scatter.">Firmware upgrade</button>
+                <button class="mode-button" type="button" data-act="flash-mode" data-mode="format" title="Whole firmware including preloader, then erase userdata (and cache when present) through the backend DA.">Format + Download</button>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <section id="optionsPanel" class="panel options-panel" aria-label="Options">
+          <div class="options-title">
+            <span class="panel-icon" data-icon="settings"></span>
+            <span>Options</span>
+          </div>
+          <label class="option" title="Read storage, slot and Android properties after the connection is verified.">
+            <input type="checkbox" data-option="readInfo" checked />
+            <span class="checkbox-box" aria-hidden="true"></span>
+            <span class="option-label">Read Info</span>
+          </label>
+          <label class="option" title="Reboot after a successful write, flash or GSI operation when the device supports it.">
+            <input type="checkbox" data-option="autoReboot" />
+            <span class="checkbox-box" aria-hidden="true"></span>
+            <span class="option-label">Auto Reboot</span>
+          </label>
+          <div class="option conn-option" title="How the app hands the device to the backend. Auto: the handshake decides, the optional preloader file is used when one is selected. Preloader: the handshake requires a preloader file. BROM: the handshake runs against the bootrom and any preloader selection is ignored.">
+            <span class="option-label">Connection :</span>
+            <div class="mini-modes" id="connTypes" role="group" aria-label="Connection type">
+              <button class="mini-mode" type="button" data-act="conn-type" data-conn="auto" title="Auto: plain handshake, no preloader file. The preloader file is only used by a scatter flash. Use this for a phone sitting in BROM or preloader mode.">Auto</button>
+              <button class="mini-mode" type="button" data-act="conn-type" data-conn="preloader" title="Preloader: the DA handshake is pinned to the preloader file, and one must be selected.">Preloader</button>
+              <button class="mini-mode" type="button" data-act="conn-type" data-conn="brom" title="BROM: bootrom handshake without the preloader file. The file stays selected so a scatter flash can still use it.">BROM</button>
+            </div>
+          </div>
+        </section>
+
+        <nav class="tabs main-tabs" role="tablist" aria-label="Technique">
+          <button class="tab active" type="button" role="tab" aria-selected="true" data-tab="mtk">MEDIATEK</button>
+          <button class="tab" type="button" role="tab" aria-selected="false" data-tab="adb">ADB</button>
+          <button class="tab" type="button" role="tab" aria-selected="false" data-tab="fastboot">FASTBOOT</button>
+          <button class="tab" type="button" role="tab" aria-selected="false" data-tab="gsi">GSI FLASH</button>
+        </nav>
+
+        <nav class="tabs sub-tabs" id="subTabs" role="tablist" aria-label="MediaTek options">
+          <button class="tab active" type="button" role="tab" aria-selected="true" data-subtab="flashtool">Flashtool</button>
+          <button class="tab" type="button" role="tab" aria-selected="false" data-subtab="ubl">Main Unlock</button>
+          <button class="tab" type="button" role="tab" aria-selected="false" data-subtab="root">Root &amp; Unroot</button>
+          <button class="tab" type="button" role="tab" aria-selected="false" data-subtab="meta">Meta Mode</button>
+        </nav>
+
+        <section class="panel operations-panel" aria-label="Operation workspace">
+          <div id="operationBar" class="operation-bar"></div>
+          <div id="tabNotice" class="tab-notice" hidden></div>
+          <div id="tableWrap" class="table-wrap"></div>
+        </section>
+
+        <div class="actions" role="group" aria-label="Partition and firmware actions">
+          <button class="action-button" type="button" data-act="read" title="READFLASH — back up selected partitions"><span class="icon" data-icon="file"></span><span>READFLASH</span></button>
+          <button class="action-button" type="button" data-act="erase" title="FORMAT — erase selected partitions"><span class="icon" data-icon="trash"></span><span>FORMAT</span></button>
+          <button class="action-button" type="button" data-act="write" title="AUTHBYPASS — write an image to a validated partition"><span class="icon" data-icon="pen"></span><span>AUTHBYPASS</span></button>
+          <button class="action-button" type="button" data-act="reboot-da" title="REBOOT — reboot the connected MediaTek device"><span class="icon" data-icon="refresh"></span><span>REBOOT</span></button>
+          <button class="action-button" type="button" data-act="boot-info" title="READSLOTS — read the GPT, storage layout and active slot from the device"><span class="icon" data-icon="database"></span><span>READSLOTS</span></button>
+          <button class="action-button primary" type="button" data-act="flash" title="Run the current flash operation"><span class="icon" data-icon="flame"></span><span>FLASH</span></button>
+        </div>
+      </section>
+    </main>
+
+    <footer class="statusbar">
+      <div class="status-left">
+        <span id="statusDot" class="status-dot state-idle"></span>
+        <span id="statusText">Not connected</span>
+        <span class="status-separator"></span>
+        <span id="statusHint">Select a DA and scatter, then scan for a MediaTek port.</span>
+      </div>
+      <div class="status-right">
+        <span class="status-chip">MTK</span>
+        <span id="statusStorage" class="status-chip">—</span>
+        <span id="statusParts" class="status-chip">0 partitions</span>
+        <span id="statusPort" class="status-chip">COM —</span>
+        <span id="statusClock" class="status-chip mono">00:00:00</span>
+      </div>
+    </footer>
+  </div>
+
+  <div id="toastRoot" class="toast-root" aria-live="polite"></div>
+  <div id="modalRoot" class="modal-root"></div>
+
+  <section id="aboutOverlay" class="about-overlay" hidden role="dialog" aria-modal="true" aria-label="About SoC-Forge">
+    <div class="about-card">
+      <img class="about-banner" src="../assets/SoC-Forge.png" alt="SoC-Forge — toolkit for MTK, Unisoc and Qualcomm" />
+      <header class="about-head">
+        <div class="about-brand">SoC-Forge</div>
+        <div class="about-sub">MTK · UNISOC · QUALCOMM · v3.0.1.0</div>
+      </header>
+      <p class="about-copy">A focused MediaTek servicing suite: scatter-driven firmware flashing (whole-firmware upgrade, download-only, format + download), partition read-back and erase, bootloader and active-slot work, root and unroot flows, GSI install, META reboot, full ADB and fastboot toolsets. Every destructive action is confirmed by name, and the log shows the exact result of every step.</p>
+      <div class="about-grid">
+        <div class="about-cell"><span>Flash backend</span><b>Bundled DA flash engine — flash · erase · scatter · slot switch</b></div>
+        <div class="about-cell"><span>Companion tools</span><b>ADB + fastboot bundled — fully local operation</b></div>
+        <div class="about-cell"><span>Privacy</span><b>No account · no telemetry · no remote service</b></div>
+        <div class="about-cell"><span>License</span><b>Unlicensed private build — valid for personal workshop use</b></div>
+      </div>
+      <div class="about-dev">
+        <span class="about-dev-label">DEVELOPER</span>
+        <p><b>SoC-Forge</b> is a device-servicing toolkit for MTK, Unisoc and Qualcomm workflows. It brings the flash-engine contract, validation layer, wait engine and interface together in one local application. Feedback and bug reports help improve the project.</p>
+      </div>
+      <div class="about-actions">
+        <button class="about-help" type="button" data-act="about-github" title="Open the project GitHub page in your browser">
+          Project GitHub — https://github.com/gopinqth12/Shelby-portable-Tool-AdvancedMTK-Flashing-Recovery-Utility
+        </button>
+        <button class="about-close" type="button" data-act="about-close" title="Close the About page">CLOSE</button>
+      </div>
+    </div>
+  </section>
+
+  <script src="../shared/gpt.js"></script>
+  <script src="../shared/validation.js"></script>
+  <script src="../shared/connection.js"></script>
+  <script src="../shared/antumbra.js"></script>
+  <script src="icons.js"></script>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
